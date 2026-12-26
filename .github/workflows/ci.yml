@@ -1,0 +1,103 @@
+name: Test and package spsql
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test both clients on ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-amd64
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+            target: aarch64-unknown-linux-musl
+          - runner: macos-15
+            platform: darwin-arm64
+            target: aarch64-apple-darwin
+    env:
+      TARGET: ${{ matrix.target }}
+      PLATFORM: ${{ matrix.platform }}
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Install Linux build and test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools postgresql-16
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+      - name: Install PostgreSQL on macOS
+        if: runner.os == 'macOS'
+        run: |
+          brew install postgresql@16
+          echo "$(brew --prefix postgresql@16)/bin" >> "$GITHUB_PATH"
+      - name: Set up Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --target "$TARGET"
+          rustup default stable
+      - name: Check Go
+        working-directory: go
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test ./...
+      - name: Check Rust
+        working-directory: rust
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Build distribution binaries
+        run: |
+          make go
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export TARGET_CC=musl-gcc
+          fi
+          cargo build --manifest-path rust/Cargo.toml --release --locked --target "$TARGET"
+          cp "rust/target/$TARGET/release/spsql-rust" bin/
+      - name: Check runtime dependencies
+        run: |
+          for client in bin/spsql-*; do
+            file "$client"
+            if [[ "$RUNNER_OS" == Linux ]]; then
+              readelf -d "$client" > dynamic.txt
+              readelf -l "$client" > program.txt
+              if grep -E 'NEEDED|INTERP' dynamic.txt program.txt; then exit 1; fi
+            else
+              otool -L "$client" > dynamic.txt
+              if grep -E 'libpq|libedit|libreadline|/opt/homebrew|/usr/local' dynamic.txt; then exit 1; fi
+            fi
+          done
+      - name: Test distribution binaries against PostgreSQL
+        run: bash tests/test.sh
+      - name: Package executables with checksums
+        run: |
+          mkdir dist
+          for lang in go rust; do
+            tar -czf "dist/spsql-$lang-$PLATFORM.tar.gz" -C bin "spsql-$lang"
+          done
+          cd dist
+          shasum -a 256 ./*.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: spsql-${{ matrix.platform }}
+          path: dist/
+          if-no-files-found: error

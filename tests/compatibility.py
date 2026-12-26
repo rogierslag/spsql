@@ -62,10 +62,18 @@ class Compatibility(unittest.TestCase):
     def test_uri_query(self):
         self.destination("postgresql:///space%20db?user=" + user, PGUSER="wrong")
 
+    def test_help_without_connection(self):
+        for binary in clients:
+            with self.subTest(binary=binary.name):
+                result = invoke(binary, ["--help"], PGHOST=str(root / "missing"))
+                self.assertEqual(result.returncode, 0)
+                self.assertIn("Usage:", result.stdout + result.stderr)
+                self.assertNotIn("identity=", result.stdout)
+
     def test_invalid_options(self):
         for binary in clients:
             for args in [["-h"], ["--unknown"], ["-p", "0"], ["-p", "65536"],
-                         ["--host="], ["-U"], ["-d", "missing_db"]]:
+                         ["spsql_test", user, "extra"], ["--host="], ["-U"], ["-d", "missing_db"]]:
                 with self.subTest(binary=binary.name, args=args):
                     result = invoke(binary, args)
                     self.assertNotEqual(result.returncode, 0)

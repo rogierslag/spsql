@@ -88,7 +88,7 @@ def check(binary):
         send("SELECT 'a;b', NULL;", expected="<NULL>")
         send("SELECT 1\n + 2 AS three;", expected="three")
         send(insert, expected="INSERT 0 1")
-        for sql in ["END;", "COMMIT AND CHAIN;", "PREPARE TRANSACTION 'x';", "BEGIN;"]:
+        for sql in ["END;", "COMMIT;;", "COMMIT $unfinished;", "COMMIT AND CHAIN;", "PREPARE TRANSACTION 'x';", "BEGIN;"]:
             send(sql, expected="Refused")
         send("ROLLBACK;", "LOCKED")
         assert query("SELECT count(*) FROM checks") == "0"

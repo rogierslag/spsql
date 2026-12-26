@@ -155,7 +155,11 @@ impl Wire {
 
     // A SQL error still requires draining to ReadyForQuery. A transport or
     // protocol error instead ends the session without retrying the command.
-    pub fn execute(&mut self, sql: &str, format: &crate::options::Output) -> Result<bool> {
+    pub fn execute(
+        &mut self,
+        sql: &str,
+        format: &crate::options::Output,
+    ) -> Result<Option<String>> {
         let mut buf = BytesMut::new();
         frontend::parse("", sql, [], &mut buf)?;
         frontend::bind(
@@ -174,7 +178,7 @@ impl Wire {
         self.socket.write_all(&buf)?;
         self.socket.flush()?;
         let mut out = io::BufWriter::new(io::stdout().lock());
-        let mut success = true;
+        let mut tag = None;
         let hidden = format.quiet && sql == crate::TRANSACTION_LIMITS;
         let mut rows = 0;
         let mut has_fields = false;
@@ -235,6 +239,7 @@ impl Wire {
                     }
                 }
                 Message::CommandComplete(done) => {
+                    tag = Some(done.tag()?.to_owned());
                     if !hidden && has_fields && format.unaligned {
                         if !format.tuples {
                             writeln!(out, "({rows} row{})", if rows == 1 { "" } else { "s" })?
@@ -244,7 +249,7 @@ impl Wire {
                     }
                 }
                 Message::ErrorResponse(error) => {
-                    success = false;
+                    tag = None;
                     let mut fields = error.fields();
                     while let Some(field) = fields.next()? {
                         if field.type_() == b'M' {
@@ -265,7 +270,7 @@ impl Wire {
                         _ => return Err("unknown transaction state".into()),
                     };
                     out.flush()?;
-                    return Ok(success);
+                    return Ok(tag);
                 }
                 Message::ParseComplete
                 | Message::BindComplete

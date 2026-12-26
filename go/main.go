@@ -22,6 +22,7 @@ const transactionLimits = `SELECT pg_catalog.set_config(name,
        name
 FROM pg_catalog.pg_settings
 JOIN (VALUES ('lock_timeout', 5000),
+             ('statement_timeout', 60000),
              ('idle_in_transaction_session_timeout', 300000)) AS limits(name, cap_ms)
 USING (name)`
 
@@ -84,7 +85,11 @@ func run() error {
 			return line, e
 		}
 	}
-	label := fmt.Sprintf("%s@%s/%s", cfg.User, db.Conn().RemoteAddr(), cfg.Database)
+	environment := os.Getenv("SPSQL_ENV")
+	if environment == "" {
+		environment = "UNLABELLED"
+	}
+	label := safe(fmt.Sprintf("[%s] %s@%s/%s", environment, cfg.User, db.Conn().RemoteAddr(), cfg.Database))
 	if !output.quiet {
 		fmt.Println("Use BEGIN; to start, end SQL statements with ; and quit with \\q.")
 	}
@@ -100,8 +105,20 @@ func run() error {
 		}
 		return nil
 	}
+	var tags []string
+	var omitted int
 	exec := func(sql string) error {
-		err := execute(db, sql, output)
+		var tag string
+		err := execute(db, sql, output, &tag)
+		if db.TxStatus() == 'I' {
+			tags, omitted = nil, 0
+		} else if err == nil && sql != "BEGIN" && sql != transactionLimits {
+			if len(tags) == 20 {
+				tags = tags[1:]
+				omitted++
+			}
+			tags = append(tags, safe(tag))
+		}
 		if err != nil {
 			var pgErr *pgconn.PgError
 			if db.IsClosed() || !errors.As(err, &pgErr) {
@@ -120,7 +137,7 @@ func run() error {
 		if db.IsClosed() || state == "" {
 			return errors.New("connection unavailable")
 		}
-		prompt := fmt.Sprintf("%s [%s]> ", safe(label), state)
+		prompt := fmt.Sprintf("%s [%s]> ", label, state)
 		if pending.Len() != 0 {
 			prompt = "... "
 		}
@@ -176,6 +193,18 @@ func run() error {
 			fmt.Fprintln(os.Stderr, "Refused. Use ROLLBACK; first.")
 			continue
 		case command == "COMMIT":
+			// Command tags contain counts without retaining SQL or literal values.
+			var review strings.Builder
+			fmt.Fprintf(&review, "Commit on %s\nExecuted statements (including any rolled back to savepoints)\n", label)
+			if omitted > 0 {
+				fmt.Fprintf(&review, "  %d earlier statements omitted\n", omitted)
+			}
+			for _, tag := range tags {
+				fmt.Fprintf(&review, "  %s\n", tag)
+			}
+			if _, err := fmt.Fprint(os.Stderr, review.String()); err != nil {
+				return err
+			}
 			var token [4]byte
 			if _, err := rand.Read(token[:]); err != nil {
 				return err
@@ -211,7 +240,7 @@ func safe(s string) string {
 	return q[1 : len(q)-1]
 }
 
-func execute(db *pgconn.PgConn, sql string, output outputOptions) error {
+func execute(db *pgconn.PgConn, sql string, output outputOptions, commandTag *string) error {
 	// ExecParams enforces a single statement even with zero parameters.
 	result := db.ExecParams(context.Background(), sql, nil, nil, nil, nil)
 	hidden := sql == transactionLimits && output.quiet
@@ -253,6 +282,7 @@ func execute(db *pgconn.PgConn, sql string, output outputOptions) error {
 		}
 	}
 	tag, err := result.Close()
+	*commandTag = tag.String()
 	if flushErr := out.Flush(); flushErr != nil {
 		return flushErr
 	}

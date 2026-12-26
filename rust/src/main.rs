@@ -36,6 +36,7 @@ const TRANSACTION_LIMITS: &str = "SELECT pg_catalog.set_config(name,
        name
 FROM pg_catalog.pg_settings
 JOIN (VALUES ('lock_timeout', 5000),
+             ('statement_timeout', 60000),
              ('idle_in_transaction_session_timeout', 300000)) AS limits(name, cap_ms)
 USING (name)";
 
@@ -118,6 +119,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("Refused. Use ROLLBACK; first.")
             }
             ("TX", "COMMIT") => {
+                db.review()?;
                 let mut bytes = [0u8; 4];
                 File::open("/dev/urandom")?.read_exact(&mut bytes)?;
                 let code = format!("{:08x}", u32::from_be_bytes(bytes));

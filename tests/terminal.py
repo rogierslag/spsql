@@ -29,8 +29,9 @@ def check(binary):
 
     try:
         with sp.Popen([binary], stdin=slave, stdout=slave, stderr=slave,
-                      env=dict(os.environ, TERM="xterm")) as p:
+                      env=dict(os.environ, TERM="xterm", SPSQL_ENV="PRODUCTION")) as p:
             try:
+                expect(b"[PRODUCTION]")
                 expect(b"[LOCKED]>")
                 os.write(master, b"BEGIN;\r")
                 expect(b"[TX]>")
@@ -45,6 +46,8 @@ def check(binary):
                 expect(b"kept-17")
                 expect(b"[TX]>")
                 os.write(master, b"COMMIT;\r")
+                expect(b"Commit on [PRODUCTION]")
+                expect(b"INSERT 0 1")
                 expect(b"to commit: ")
                 os.write(master, b"\x03")
                 expect(b"Commit cancelled.")

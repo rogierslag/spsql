@@ -33,6 +33,10 @@ Only the middle SELECT runs. The rollback removes the table. Both clients show t
 | TX | Run one supported statement, ROLLBACK; or COMMIT; |
 | FAILED | Enter ROLLBACK; |
 
+Set `SPSQL_ENV=PRODUCTION` in the operator environment to label the prompt and commit review. The default is `UNLABELLED`. The label comes from the operator. Always check the displayed user, endpoint and database before committing.
+
+Before asking for confirmation, both clients print the last 20 successful PostgreSQL command tags to stderr. For example, `UPDATE 3` means the statement updated three rows. The review counts omitted statements and includes work later undone by savepoints. It shows execution history without copying SQL literals. It cannot tell you the net effect of triggers or functions.
+
 Enter the displayed random code to confirm a commit. Any other answer leaves the transaction open. Use the up arrow for session history, `\r` to clear unfinished input and `\q` to disconnect. PostgreSQL discards uncommitted changes when the connection closes. If the connection fails during COMMIT, verify the outcome separately before retrying.
 
 ## What the clients enforce
@@ -41,7 +45,7 @@ Both clients use a single connection and the extended query protocol, even for S
 
 Go uses pgx with `PgConn.TxStatus` and `ExecParams`. Rust uses `postgres-client` for connection setup, `rustls` for TLS and `postgres-protocol` to read rows and the transaction status from PostgreSQL's `ReadyForQuery` message.
 
-Each BEGIN sets local limits of 5 seconds for lock acquisition and 5 minutes idle in a transaction. The clients retain shorter server limits. Use `PGOPTIONS` for shorter values, for example `PGOPTIONS='-c lock_timeout=1s' ./bin/spsql-go`. These settings apply to the transaction and can be changed by SQL functions. The prompt shows the last server response. An idle disconnect may only become visible on the next query.
+Each BEGIN sets local limits of 5 seconds for lock acquisition, 60 seconds per statement and 5 minutes idle in a transaction. The clients retain shorter server limits. Use `PGOPTIONS` for shorter values, for example `PGOPTIONS='-c lock_timeout=1s' ./bin/spsql-go`. These settings apply to the transaction and can be changed by SQL functions. The prompt shows the last server response. An idle disconnect may only become visible on the next query.
 
 ## Input and output
 
@@ -74,6 +78,10 @@ Ending a pipe with an open transaction returns status 1, even if every query suc
 - The transaction guard does not validate `WHERE` clauses or replace database privileges. Sequence increments and external effects from functions can survive rollback.
 - The supported options cover common invocations. See [issue #2](https://github.com/rogierslag/spsql/issues/2) for remaining compatibility work, including `-c`, `-f`, service files and psql metacommands.
 
+## Security checks
+
+Pull requests run dependency review, `govulncheck`, `cargo audit` and Gitleaks with redacted output. The last three also run daily and on pushes to `main`. Dependabot checks Go, Rust and GitHub Actions for updates weekly. GitHub also runs CodeQL, secret scanning and push protection.
+
 ## Download a build
 
 Open a successful [GitHub Actions run](https://github.com/rogierslag/spsql/actions/workflows/ci.yml) and download the artifact for your platform. Linux amd64, Linux arm64 and macOS arm64 each include a Go archive, a Rust archive and SHA256SUMS. Linux binaries are static. The macOS binaries use system libraries. Neither client requires libpq or libedit.
@@ -88,7 +96,7 @@ tar -xzf spsql-rust-linux-amd64.tar.gz
 
 ## Build and test
 
-Run `make go` with Go 1.25 or newer, or `make rust` with stable Rust 1.98 or newer, Cargo and a C compiler for ring. Run `make` to build both in bin/.
+Run `make go` with Go 1.27.5 or newer, or `make rust` with stable Rust 1.98 or newer, Cargo and a C compiler for ring. Run `make` to build both in bin/.
 
 Run `make test` as a regular user with Python 3, `openssl`, `initdb`, `pg_ctl`, `createdb` and `psql` on `PATH`. The suite creates a temporary cluster with a private Unix socket. It also opens a random port on IPv4 loopback for TLS and SCRAM tests using a temporary certificate and password. It shuts down the cluster and removes its files on exit.
 

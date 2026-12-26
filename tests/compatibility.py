@@ -365,6 +365,52 @@ ROLLBACK;"""
     def test_multibyte_separator(self):
         self.output("SELECT 'é', NULL, '東京';", "-qA", "-F", " → ")
 
+    def test_statement_limit(self):
+        for binary in clients:
+            for configured, expected in [("0", "60000"), ("3min", "60000"), ("2s", "2000")]:
+                with self.subTest(binary=binary.name, configured=configured):
+                    result = invoke(binary, ["-qAt"], """BEGIN;
+SELECT setting FROM pg_settings WHERE name='statement_timeout';
+ROLLBACK;""", PGOPTIONS=f"-c statement_timeout={configured}")
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (0, expected + "\n", ""))
+
+    def test_commit_review(self):
+        for binary in clients:
+            with self.subTest(binary=binary.name):
+                result = invoke(binary, ["-qAt"], """BEGIN;
+DELETE FROM checks;
+ROLLBACK;
+BEGIN;
+INSERT INTO checks VALUES (1),(2);
+SAVEPOINT before_update;
+UPDATE checks SET i=3 WHERE 'private-value' <> '';
+ROLLBACK TO before_update;
+COMMIT;
+no
+COMMIT;
+no
+ROLLBACK;""", SPSQL_ENV="PRODUCTION")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(result.stderr.count(f"Commit on [PRODUCTION] {user}@"), 2)
+                self.assertIn("/spsql_test", result.stderr)
+                self.assertEqual(result.stderr.count("INSERT 0 2\n  SAVEPOINT\n  UPDATE 2\n  ROLLBACK"), 2)
+                self.assertNotIn("DELETE", result.stderr)
+                self.assertNotIn("private-value", result.stderr)
+                self.assertLess(result.stderr.index("UPDATE 2"), result.stderr.index("Type "))
+
+    def test_review_bound_and_environment(self):
+        for binary in clients:
+            with self.subTest(binary=binary.name):
+                result = invoke(binary, [], "BEGIN;\n" + "SELECT 1;\n" * 23 + "COMMIT;\nno\nROLLBACK;",
+                                SPSQL_ENV="prod\n\x1b[31m")
+                self.assertIn("[prod\\n", result.stdout)
+                self.assertIn("Commit on [prod\\n", result.stderr)
+                self.assertNotIn("\x1b", result.stdout + result.stderr)
+                self.assertIn("3 earlier statements omitted", result.stderr)
+                self.assertEqual(result.stderr.count("  SELECT 1\n"), 20)
+
 
 if __name__ == "__main__":
     unittest.main()

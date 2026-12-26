@@ -2,6 +2,8 @@ module spsql
 
 go 1.25.0
 
+toolchain go1.27.5
+
 require (
 	github.com/chzyer/readline v1.5.1
 	github.com/jackc/pgx/v5 v5.14.0

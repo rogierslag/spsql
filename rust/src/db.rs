@@ -6,6 +6,8 @@ pub struct Connection {
     output: crate::options::Output,
     pub failed: bool,
     pub label: String,
+    tags: std::collections::VecDeque<String>,
+    omitted: usize,
 }
 
 impl Connection {
@@ -19,7 +21,12 @@ impl Connection {
             Host::Unix(path) => path.display().to_string(),
         };
         let label = format!(
-            "{}@{}:{}/{}",
+            "[{}] {}@{}:{}/{}",
+            std::env::var("SPSQL_ENV")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .as_deref()
+                .unwrap_or("UNLABELLED"),
             cfg.get_user(),
             host,
             cfg.get_port(),
@@ -33,6 +40,8 @@ impl Connection {
             output,
             label,
             failed: false,
+            tags: Default::default(),
+            omitted: 0,
         })
     }
     pub fn state(&self) -> &'static str {
@@ -42,10 +51,39 @@ impl Connection {
             TxStatus::FailedTx => "FAILED",
         }
     }
+    pub fn review(&self) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut out = std::io::stderr().lock();
+        writeln!(out, "Commit on {}", self.label)?;
+        writeln!(
+            out,
+            "Executed statements (including any rolled back to savepoints)"
+        )?;
+        if self.omitted > 0 {
+            writeln!(out, "  {} earlier statements omitted", self.omitted)?;
+        }
+        for tag in &self.tags {
+            writeln!(out, "  {}", tag.escape_debug())?;
+        }
+        out.flush()
+    }
     pub fn execute(&mut self, sql: &str) -> Result<(), String> {
         match self.client.execute(sql, &self.output) {
-            Ok(ok) => {
-                self.failed |= !ok;
+            Ok(tag) => {
+                self.failed |= tag.is_none();
+                if self.state() == "LOCKED" {
+                    self.tags.clear();
+                    self.omitted = 0;
+                } else if let Some(tag) = tag
+                    && sql != "BEGIN"
+                    && sql != crate::TRANSACTION_LIMITS
+                {
+                    if self.tags.len() == 20 {
+                        self.tags.pop_front();
+                        self.omitted += 1;
+                    }
+                    self.tags.push_back(tag);
+                }
                 Ok(())
             }
             Err(e) => Err(format!("Session stopped. Verify any pending commit. {e}")),

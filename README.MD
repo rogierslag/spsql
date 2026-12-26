@@ -4,7 +4,7 @@ Forget to run `BEGIN;` in psql and your next update can be committed immediately
 
 ## Try it
 
-Use a disposable database first. Set PGHOST, PGPORT, PGUSER and PGDATABASE or pass a single connection URI. Keep credentials out of the URI and shell history. Go supports .pgpass. Rust reads PGPASSWORD and does not read .pgpass. For remote connections, configure certificate verification with PGSSLMODE=verify-full and the appropriate root certificate.
+Use a disposable database first. Set `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE` or pass a single connection URI. Keep credentials out of the URI and shell history. Go supports `.pgpass`. Rust reads `PGPASSWORD` and does not read `.pgpass`. For remote connections, configure certificate verification with `PGSSLMODE=verify-full` and the appropriate root certificate.
 
 ```sh
 ./bin/spsql-go postgresql://localhost/postgres
@@ -37,7 +37,7 @@ Enter the displayed random code to confirm a commit. Any other answer leaves the
 
 Go uses pgx with PgConn.TxStatus and ExecParams. Rust uses postgres-client with tx_status and query_typed, rustls for TLS and rustyline for terminal input. Both use a single connection and the extended query protocol, even for SQL without parameters. PostgreSQL rejects multiple statements in one request. A rejected batch can put the transaction in FAILED. There is no automatic reconnect.
 
-Each BEGIN sets local limits of 5 seconds for lock acquisition and 5 minutes idle in a transaction. The clients retain shorter server limits. Use PGOPTIONS for shorter values, for example `PGOPTIONS='-c lock_timeout=1s' ./bin/spsql-go`. These settings apply to the transaction and can be changed by SQL functions. The prompt shows the last server response. An idle disconnect may only become visible on the next query.
+Each BEGIN sets local limits of 5 seconds for lock acquisition and 5 minutes idle in a transaction. The clients retain shorter server limits. Use `PGOPTIONS` for shorter values, for example `PGOPTIONS='-c lock_timeout=1s' ./bin/spsql-go`. These settings apply to the transaction and can be changed by SQL functions. The prompt shows the last server response. An idle disconnect may only become visible on the next query.
 
 ## Scope of this first version
 
@@ -47,7 +47,7 @@ Each BEGIN sets local limits of 5 seconds for lock acquisition and 5 minutes idl
 - This protects against forgetting BEGIN. It does not check WHERE clauses or replace database privileges. Sequence increments and external effects from functions can survive rollback.
 
 - The Rust client displays common text, integer, floating-point and boolean values directly. Other binary types display the type and hex bytes. Cast a column to text for PostgreSQL formatting, e.g. `SELECT now()::text;`.
-- In Rust a supplied URI sets the connection destination. PGSSLMODE and PGSSLROOTCERT override its TLS settings. With no URI, use PGHOST, PGPORT, PGUSER and PGDATABASE.
+- In Rust a supplied URI sets the connection destination. `PGSSLMODE` and `PGSSLROOTCERT` override its TLS settings. With no URI, use `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE`.
 
 ## Download a build
 
@@ -65,4 +65,4 @@ tar -xzf spsql-rust-linux-amd64.tar.gz
 
 Run `make go` with Go 1.25 or newer, or `make rust` with stable Rust 1.98 or newer, Cargo and a C compiler for ring. Run `make` to build both in bin/.
 
-Run `make test` as a regular user with Python 3, initdb, pg_ctl, createdb and psql on PATH. It starts a temporary PostgreSQL cluster on a private Unix socket, runs the same checks against both clients and shuts the cluster down. A separate psql connection checks which rows were committed.
+Run `make test` as a regular user with Python 3, initdb, pg_ctl, createdb and psql on `PATH`. It starts a temporary PostgreSQL cluster on a private Unix socket, runs the same checks against both clients and shuts the cluster down. A separate psql connection checks which rows were committed.

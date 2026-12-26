@@ -1,0 +1,74 @@
+"""Drive each real line editor through a pseudo-terminal."""
+import fcntl
+import os
+import pty
+import select
+import struct
+import subprocess as sp
+import termios
+import time
+from pathlib import Path
+
+assert os.environ["PGHOST"].startswith("/") and os.environ["PGDATABASE"] == "spsql_test"
+
+
+def check(binary):
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 180, 0, 0))
+
+    output = b""
+
+    def expect(marker):
+        nonlocal output
+        deadline = time.monotonic() + 5
+        while marker not in output:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0 and select.select([master], [], [], remaining)[0], output[-500:]
+            output += os.read(master, 8192)
+        output = output.split(marker, 1)[1]
+
+    try:
+        with sp.Popen([binary], stdin=slave, stdout=slave, stderr=slave,
+                      env=dict(os.environ, TERM="xterm")) as p:
+            try:
+                expect(b"[LOCKED]>")
+                os.write(master, b"BEGIN;\r")
+                expect(b"[TX]>")
+                os.write(master, b"INSERT INTO checks VALUES (17);\r")
+                expect(b"INSERT 0 1")
+                expect(b"[TX]>")
+                os.write(master, b"DELETE FROM checks WHERE 'unfinished\r")
+                expect(b"... ")
+                os.write(master, b"\x03")
+                expect(b"[TX]>")
+                os.write(master, b"SELECT 'kept-' || i FROM checks;\r")
+                expect(b"kept-17")
+                expect(b"[TX]>")
+                os.write(master, b"COMMIT;\r")
+                expect(b"to commit: ")
+                os.write(master, b"\x03")
+                expect(b"Commit cancelled.")
+                expect(b"[TX]>")
+                os.write(master, b"ROLLBACK;\r")
+                expect(b"[LOCKED]>")
+                os.write(master, b"\\q\r")
+                # Drain the editor's terminal restoration sequences before waiting.
+                deadline = time.monotonic() + 5
+                while p.poll() is None:
+                    assert time.monotonic() < deadline, output[-500:]
+                    if select.select([master], [], [], 0.1)[0]:
+                        output += os.read(master, 8192)
+                assert p.returncode == 0, output[-500:]
+            finally:
+                if p.poll() is None:
+                    p.kill()
+    finally:
+        os.close(slave)
+        os.close(master)
+    count = sp.check_output(["psql", "-XAtc", "SELECT count(*) FROM checks"])
+    assert count.strip() == b"0"
+    print(binary.name, "passed interactive cancellation")
+
+
+for language in ["go", "rust"]:
+    check(Path(__file__).resolve().parents[1] / "bin" / ("spsql-" + language))

@@ -35,6 +35,43 @@ def check(binary):
         assert "[LOCKED]" in read_until(p, b"> ")
         for sql in [insert, "ROLLBACK;", "BEGIN; " + insert, "SELECT 1;", "COMMIT;"]:
             send(sql, "LOCKED", "Refused")
+        for batch in [
+            "COMMIT; DELETE FROM users;",
+            "END; DELETE FROM users;",
+            "ROLLBACK; DELETE FROM users;",
+            "COMMIT /* comment */; DELETE FROM users;",
+            "  cOmMiT  ;  dElEtE FROM users;",
+            "COMMIT\n; DELETE FROM users;",
+        ]:
+            send(batch, "LOCKED", "Refused")
+            send("BEGIN;")
+            send(insert, expected="INSERT 0 1")
+            send(batch, expected="Refused")
+            # A quoted identifier and a literal must both survive the guard.
+            send('SELECT "COMMIT;" as txn from users;', expected="still here")
+            send("SELECT 'COMMIT;' as txn from users;", expected="COMMIT;")
+            send("SELECT 'pending' FROM checks WHERE i = 42;", expected="pending")
+            assert query("SELECT count(*) FROM checks") == "0"
+            send("ROLLBACK;", "LOCKED")
+            assert query("SELECT id FROM users") == "1"
+            assert query("SELECT count(*) FROM checks") == "0"
+
+        # SELECT passes the allowlist. PostgreSQL rejects the batch at Parse.
+        send("BEGIN;")
+        send(insert, expected="INSERT 0 1")
+        send("SELECT 1; COMMIT; DELETE FROM users;", "FAILED")
+        send("ROLLBACK;", "LOCKED")
+        assert query("SELECT id FROM users") == "1"
+        assert query("SELECT count(*) FROM checks") == "0"
+
+        # In a multiline paste the next line answers the commit challenge.
+        send("BEGIN;")
+        send(insert, expected="INSERT 0 1")
+        send("COMMIT;\nDELETE FROM users;", expected="cancelled")
+        send("ROLLBACK;", "LOCKED")
+        assert query("SELECT id FROM users") == "1"
+        assert query("SELECT count(*) FROM checks") == "0"
+
         send("begin;")
         send("SHOW lock_timeout;", expected="5s")
         send("SHOW idle_in_transaction_session_timeout;", expected="5min")
@@ -76,6 +113,8 @@ def check(binary):
     print(binary.name, "passed")
 
 
+query('CREATE TABLE users (id int, "COMMIT;" text)')
+query("INSERT INTO users VALUES (1, 'still here')")
 query("CREATE TABLE checks (i int)")
 for language in ["go", "rust"]:
     check(Path(__file__).resolve().parents[1] / "bin" / ("spsql-" + language))

@@ -1,0 +1,188 @@
+"""CLI and transaction contracts against the disposable cluster in test.sh."""
+import os
+import subprocess as sp
+import unittest
+from pathlib import Path
+from urllib.parse import quote
+
+root = Path(os.environ["PGHOST"])
+assert root.is_absolute() and (root / "data/postmaster.pid").is_file()
+assert os.environ["PGDATABASE"] == "spsql_test"
+port = os.environ["PGPORT"]
+user = os.environ["PGUSER"]
+bin_dir = Path(__file__).resolve().parents[1] / "bin"
+clients = [bin_dir / "spsql-go", bin_dir / "spsql-rust"]
+dsn = f"host={root} port={port} user={user}"
+uri = f"postgresql://{user}@{quote(str(root), safe='')}:{port}"
+identity = "BEGIN;\nSELECT 'identity=' || current_database() || '/' || current_user;\nROLLBACK;\n"
+
+
+def invoke(binary, args=(), sql=identity, **env):
+    return sp.run([binary, *args], input=sql, text=True, capture_output=True,
+                  env={**os.environ, **env}, timeout=8)
+
+
+class Compatibility(unittest.TestCase):
+    def destination(self, *args, **env):
+        reference = invoke("psql", ["-XAt", *args], **env)
+        self.assertEqual(reference.returncode, 0, reference.stderr)
+        expected = next(s for s in reference.stdout.splitlines() if s.startswith("identity="))
+        for binary in clients:
+            with self.subTest(binary=binary.name):
+                result = invoke(binary, args, **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(expected, result.stdout.splitlines())
+
+    def test_partial_dsn(self):
+        self.destination(dsn)
+
+    def test_uri_without_database(self):
+        self.destination(uri)
+
+    def test_explicit_over_environment(self):
+        self.destination(dsn + " dbname='space db'", PGDATABASE="wrong", PGUSER="wrong")
+
+    def test_short_flags(self):
+        self.destination("-h", str(root), "-p", port, "-U", user, "-d", "space db",
+                         PGHOST=str(root / "missing"), PGPORT="1", PGUSER="wrong")
+
+    def test_long_flags(self):
+        self.destination(f"--host={root}", "--port", port, "--username", user,
+                         "--dbname=space db", PGUSER="wrong", PGPORT="1")
+
+    def test_positional(self):
+        self.destination("space db", user, PGUSER="wrong")
+
+    def test_database_uri(self):
+        self.destination("-d", uri + "/space%20db", PGDATABASE="wrong")
+
+    def test_socket_and_port_defaults(self):
+        self.destination("dbname='space db'")
+
+    def test_uri_query(self):
+        self.destination("postgresql:///space%20db?user=" + user, PGUSER="wrong")
+
+    def test_invalid_options(self):
+        for binary in clients:
+            for args in [["-h"], ["--unknown"], ["-p", "0"], ["-p", "65536"],
+                         ["--host="], ["-U"], ["-d", "missing_db"]]:
+                with self.subTest(binary=binary.name, args=args):
+                    result = invoke(binary, args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn("identity=", result.stdout)
+
+    def output(self, sql, *args):
+        sql = "BEGIN;\n" + sql + "\nROLLBACK;\n"
+        reference = invoke("psql", ["-X", *args], sql)
+        self.assertEqual(reference.returncode, 0, reference.stderr)
+        for binary in clients:
+            with self.subTest(binary=binary.name):
+                result = invoke(binary, args, sql)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, reference.stdout, reference.stderr))
+
+    def test_pipe_format(self):
+        self.output("SELECT 1 AS id, 'O''Brien' AS name;", "-qAt")
+
+    def test_field_separator(self):
+        self.output("SELECT 'A', 'B', 'C';", "--quiet", "--no-align", "--tuples-only", "-F", ",")
+
+    def test_nulls_and_empty_fields(self):
+        self.output("SELECT NULL::text, '<NULL>', '', 'text', NULL::int;", "-qAt")
+
+    def test_control_characters(self):
+        self.output(r"""SELECT E'a\tb\nc', 'x"y', 'a\b', '東京';""", "-qAt")
+
+    def test_stderr(self):
+        for binary in clients:
+            with self.subTest(binary=binary.name):
+                result = invoke(binary, ["-qAt"], "BEGIN;\nSELECT 1/0;\nROLLBACK;\n")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("division by zero", result.stderr)
+
+    def test_header_and_counts(self):
+        self.output("SELECT 1 AS id, 'one' AS label;\nSELECT 2 AS id WHERE false;", "-qA")
+
+    def test_error_after_rows(self):
+        for binary in clients:
+            with self.subTest(binary=binary.name):
+                result = invoke(binary, ["-qAt"], "BEGIN;\nSELECT 9;\nSELECT 1/0;\nROLLBACK;\n")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "9\n")
+                self.assertIn("division by zero", result.stderr)
+
+    def test_unfinished_write(self):
+        for binary in clients:
+            for ending in ["", "\\q\n"]:
+                with self.subTest(binary=binary.name, ending=ending):
+                    result = invoke(binary, sql="BEGIN;\nINSERT INTO checks VALUES (67);\n" + ending)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("uncommitted", result.stderr.lower())
+                    self.assertEqual(sp.check_output(["psql", "-XAtc", "TABLE checks"]), b"")
+
+    def test_invalid_input(self):
+        for binary in clients:
+            for sql in ["SELECT 'x\x00';", "/* unterminated", "SELECT $tag$;"]:
+                with self.subTest(binary=binary.name, sql=sql):
+                    result = invoke(binary, sql="BEGIN;\n" + sql)
+                    self.assertNotEqual(result.returncode, 0)
+
+    def test_transaction_aliases(self):
+        for binary in clients:
+            for sql in ["ABORT;", "END WORK;", "COMMIT AND CHAIN;", "START TRANSACTION;",
+                        "PREPARE /* outer /* nested */ */ TRANSACTION 'tx';",
+                        "ROLLBACK PREPARED 'tx';", "COMMIT PREPARED 'tx';"]:
+                with self.subTest(binary=binary.name, sql=sql):
+                    result = invoke(binary, ["-qAt"], "BEGIN;\n" + sql + "\nSELECT 77;\nROLLBACK;\n")
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("Refused", result.stderr)
+                    self.assertEqual(result.stdout, "77\n")
+
+    def test_explicit_tls(self):
+        # Even if the environment asks to disable TLS, the DSN must win.
+        self.destination(f"host=localhost port={port} sslmode=verify-full sslrootcert={root}/ca.crt",
+                         PGSSLMODE="disable", PGPASSWORD=(root / "password").read_text().strip())
+
+    def test_untrusted_certificate(self):
+        for binary in clients:
+            with self.subTest(binary=binary.name):
+                result = invoke(binary, PGHOST="localhost", PGSSLMODE="verify-full",
+                                PGSSLROOTCERT=str(root / "other.crt"),
+                                PGPASSWORD=(root / "password").read_text().strip())
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("identity=", result.stdout)
+                self.assertRegex(result.stderr.lower(), "certificate|issuer|authority")
+
+    def test_unsupported_invocations(self):
+        for binary in clients:
+            for args in [["-c", "DELETE FROM checks;"], ["-f", "/dev/null"], ["--single-transaction"]]:
+                with self.subTest(binary=binary.name, args=args):
+                    result = invoke(binary, args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn("identity=", result.stdout)
+                    self.assertNotIn("[LOCKED]", result.stdout)
+
+    def test_default_quotes(self):
+        sql = """BEGIN;
+SELECT 'O''Brien' AS surname, 'a"b' AS label;
+ROLLBACK;
+"""
+        for binary in clients:
+            with self.subTest(binary=binary.name):
+                result = invoke(binary, sql=sql)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("O'Brien" + "\t" + r'a\"b', result.stdout.splitlines())
+
+    def test_mixed_comments(self):
+        # The second line belongs to the DELETE even with a semicolon in
+        # a nested comment. Observe the rows before rollback.
+        self.output("""CREATE TEMP TABLE sample (id int);
+INSERT INTO sample VALUES (1), (2);
+DELETE FROM sample /* ; /* nested */ */ -- ;
+WHERE id = 1;
+SELECT id FROM sample;
+""", "-qAt")
+
+if __name__ == "__main__":
+    unittest.main()

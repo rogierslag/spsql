@@ -155,7 +155,7 @@ impl Wire {
 
     // A SQL error still requires draining to ReadyForQuery. A transport or
     // protocol error instead ends the session without retrying the command.
-    pub fn execute(&mut self, sql: &str) -> Result<bool> {
+    pub fn execute(&mut self, sql: &str, format: &crate::options::Output) -> Result<bool> {
         let mut buf = BytesMut::new();
         frontend::parse("", sql, [], &mut buf)?;
         frontend::bind(
@@ -175,47 +175,79 @@ impl Wire {
         self.socket.flush()?;
         let mut out = io::BufWriter::new(io::stdout().lock());
         let mut success = true;
+        let hidden = format.quiet && sql == crate::TRANSACTION_LIMITS;
+        let mut rows = 0;
+        let mut has_fields = false;
+        let field_text = |out: &mut dyn Write, text: &str| -> io::Result<()> {
+            if format.raw {
+                out.write_all(text.as_bytes())
+            } else {
+                for c in text.chars() {
+                    if c == '\'' {
+                        write!(out, "'")?
+                    } else {
+                        write!(out, "{}", c.escape_debug())?
+                    }
+                }
+                Ok(())
+            }
+        };
         loop {
             match self.receive()? {
                 Message::RowDescription(row) => {
+                    has_fields = true;
+                    if hidden || format.tuples {
+                        continue;
+                    }
                     let mut fields = row.fields();
                     let mut first = true;
                     while let Some(field) = fields.next()? {
                         if !first {
-                            write!(out, "\t")?
+                            out.write_all(format.separator.as_bytes())?
                         }
                         first = false;
-                        write!(out, "{}", field.name().escape_debug())?;
+                        field_text(&mut out, field.name())?;
                     }
                     writeln!(out)?;
                 }
                 Message::DataRow(row) => {
+                    if hidden {
+                        continue;
+                    }
+                    rows += 1;
                     let mut ranges = row.ranges();
                     let mut first = true;
                     while let Some(value) = ranges.next()? {
                         if !first {
-                            write!(out, "\t")?
+                            out.write_all(format.separator.as_bytes())?
                         }
                         first = false;
                         match value {
+                            None if format.unaligned => (),
                             None => write!(out, "<NULL>")?,
-                            Some(range) => write!(
-                                out,
-                                "{}",
-                                std::str::from_utf8(&row.buffer()[range])?.escape_debug()
-                            )?,
+                            Some(range) => {
+                                field_text(&mut out, std::str::from_utf8(&row.buffer()[range])?)?
+                            }
                         }
                     }
                     writeln!(out)?;
                 }
-                Message::CommandComplete(done) => writeln!(out, "{}", done.tag()?)?,
+                Message::CommandComplete(done) => {
+                    if !hidden && has_fields && format.unaligned {
+                        if !format.tuples {
+                            writeln!(out, "({rows} row{})", if rows == 1 { "" } else { "s" })?
+                        }
+                    } else if !format.quiet {
+                        writeln!(out, "{}", done.tag()?)?
+                    }
+                }
                 Message::ErrorResponse(error) => {
                     success = false;
                     let mut fields = error.fields();
                     while let Some(field) = fields.next()? {
                         if field.type_() == b'M' {
                             writeln!(
-                                out,
+                                io::stderr(),
                                 "ERROR: {}",
                                 String::from_utf8_lossy(field.value_bytes()).escape_debug()
                             )?

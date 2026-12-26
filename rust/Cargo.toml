@@ -11,6 +11,8 @@ fallible-iterator = "0.2"
 rustls = {version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 postgres-client = { version = "0.1.6", features = ["blocking", "rustls"] }
 rustyline = { version = "19", default-features = false }
+getopts = "0.2"
+percent-encoding = "2"
 
 [profile.release]
 strip = true

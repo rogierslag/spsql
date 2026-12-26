@@ -21,6 +21,8 @@ mv "$dir/server.key" "$dir/server.crt" "$dir/data/"
 echo "log_line_prefix = '[%p] '" >> "$dir/data/postgresql.conf"
 pg_ctl -D "$dir/data" -l "$dir/log" -o "-k $dir -c listen_addresses=127.0.0.1 -c ssl=on -p $PGPORT" -w start
 createdb spsql_test
+createdb "$PGUSER"
+createdb "space db"
 actual=$(psql -XAt -v ON_ERROR_STOP=1 -c 'SHOW server_version_num')
 echo "Testing PostgreSQL $((actual / 10000)).$((actual % 10000))"
 if [[ -n ${1:-} && "$1" != "$((actual / 10000)).$((actual % 10000))" ]]; then
@@ -28,6 +30,7 @@ if [[ -n ${1:-} && "$1" != "$((actual / 10000)).$((actual % 10000))" ]]; then
   exit 1
 fi
 python3 tests/check.py
+python3 tests/compatibility.py
 python3 tests/differential.py
 python3 tests/sessions.py
 python3 tests/terminal.py

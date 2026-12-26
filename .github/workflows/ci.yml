@@ -42,6 +42,7 @@ jobs:
             platform: darwin-arm64
             target: aarch64-apple-darwin
     env:
+      SPSQL_FUZZ_SEED: ${{ github.run_id }}
       RELEASES: ${{ needs.versions.outputs.releases }}
       TARGET: ${{ matrix.target }}
       PLATFORM: ${{ matrix.platform }}

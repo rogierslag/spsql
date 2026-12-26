@@ -135,7 +135,7 @@ def check_exit_status(binary):
         result = sp.run([binary], input=sql, text=True, capture_output=True, timeout=10)
         assert result.returncode == status, (binary, sql, result)
         if "challenge" in sql:
-            assert "Commit cancelled." in result.stdout, result
+            assert "Commit cancelled." in result.stderr, result
 
 
 def check_streaming(binary):

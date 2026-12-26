@@ -1,10 +1,10 @@
+mod options;
 mod scan;
 mod wire;
 use scan::Scanner;
 mod db;
 use rustyline::{DefaultEditor, error::ReadlineError};
 use std::{
-    env,
     fs::File,
     io::{self, IsTerminal, Read, Write},
 };
@@ -21,7 +21,11 @@ fn read(editor: &mut DefaultEditor, prompt: &str) -> Result<Option<String>, Read
             Err(e) => Err(e),
         };
     }
-    print!("{prompt}");
+    if prompt.starts_with("Type ") {
+        eprint!("{prompt}")
+    } else {
+        print!("{prompt}")
+    }
     io::stdout().flush()?;
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
@@ -42,22 +46,22 @@ fn main() {
     }
 }
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = env::args().skip(1).collect();
-    if args.len() > 1 || args.first().is_some_and(|a| a.starts_with('-')) {
-        println!("Usage: spsql-rust [postgresql://user@host/database] (or use PG* variables)");
-        if args.len() == 1 && matches!(&args[0][..], "-h" | "--help") {
-            return Ok(());
-        }
-        return Err("invalid arguments".into());
-    }
+    let Some((config, output)) = options::parse()? else {
+        return Ok(());
+    };
     let mut editor = DefaultEditor::new()?;
-    let mut db = db::Connection::open(&args.join(""))?;
-    println!("Use BEGIN; to start, end SQL statements with ; and quit with \\q.");
+    let quiet = output.quiet;
+    let mut db = db::Connection::open(config, output)?;
+    if !quiet {
+        println!("Use BEGIN; to start, end SQL statements with ; and quit with \\q.");
+    }
     let mut scanner = Scanner::default();
     let mut pending = String::new();
     loop {
         let state = db.state();
-        let prompt = if pending.is_empty() {
+        let prompt = if quiet && !io::stdin().is_terminal() {
+            String::new()
+        } else if pending.is_empty() {
             format!("{} [{}]> ", db.label, state)
         } else {
             "... ".into()
@@ -106,12 +110,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             ("LOCKED", _) => {
                 db.failed = true;
-                println!("Refused. Use BEGIN; first.")
+                eprintln!("Refused. Use BEGIN; first.")
             }
             (_, "ROLLBACK") => db.execute("ROLLBACK")?,
             ("FAILED", _) => {
                 db.failed = true;
-                println!("Refused. Use ROLLBACK; first.")
+                eprintln!("Refused. Use ROLLBACK; first.")
             }
             ("TX", "COMMIT") => {
                 let mut bytes = [0u8; 4];
@@ -125,15 +129,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     db.execute("COMMIT")?
                 } else {
                     db.failed = true;
-                    println!("Commit cancelled.")
+                    eprintln!("Commit cancelled.")
                 }
             }
             ("TX", _) if current.allowed() => db.execute(&sql)?,
             _ => {
                 db.failed = true;
-                println!("Refused. Unsupported statement.")
+                eprintln!("Refused. Unsupported statement.")
             }
         }
+    }
+    if !io::stdin().is_terminal() && db.state() != "LOCKED" {
+        return Err("uncommitted transaction at end of input, disconnecting".into());
     }
     if !io::stdin().is_terminal() && (db.failed || !scanner.empty()) {
         return Err("input failed or incomplete".into());

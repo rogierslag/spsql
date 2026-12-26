@@ -4,10 +4,10 @@ Forget to run `BEGIN;` in psql and your next update can be committed immediately
 
 ## Try it
 
-Use a disposable database first. Set `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE` or pass a single connection URI. Keep credentials out of the URI and shell history. Go supports `.pgpass`. Rust reads `PGPASSWORD` and does not read `.pgpass`. For remote connections, configure certificate verification with `PGSSLMODE=verify-full` and the appropriate root certificate.
+Use a disposable database first. Use `-h` for the host, `-p` for the port, `-U` for the user and `-d` for the database. You can also pass the database and user as positional arguments. Explicit parameters in a connection string take precedence over command-line defaults. Omitted values fall back to `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE`. Keep credentials out of the URI and shell history. Go supports `.pgpass`. Rust reads `PGPASSWORD` and does not read `.pgpass`. For remote connections, configure certificate verification with `PGSSLMODE=verify-full` and the appropriate root certificate.
 
 ```sh
-./bin/spsql-go postgresql://localhost/postgres
+./bin/spsql-go -h localhost -p 5432 -U operator -d postgres
 ./bin/spsql-rust postgresql://localhost/postgres
 ```
 
@@ -56,11 +56,21 @@ WHERE id = 42;
 - Both clients stream tab-separated rows in PostgreSQL text format, escaping control characters. Memory use depends on the size of individual rows. A later error can invalidate results already displayed.
 - With piped or redirected input, the clients keep processing so you can roll back. They exit with status 1 if any statement failed, was refused, a commit was cancelled or input ended mid-statement. Interactive errors return you to the prompt.
 
+### Piped queries
+
+```sh
+printf 'BEGIN;\nSELECT current_database(), current_user;\nROLLBACK;\n' | ./bin/spsql-rust -qAt -F ','
+```
+
+With piped input, `-q` suppresses prompts and status output. Errors and commit challenges go to stderr. Use `-A` for unaligned output, `-t` to omit headers and row counts, and `-F` to choose a separator. Unaligned output uses `|` by default and represents NULL as an empty field. When redirected, unaligned output includes literal delimiters and newlines in values. It does not quote CSV fields.
+
+Ending a pipe with an open transaction returns status 1, even if every query succeeded. PostgreSQL discards uncommitted changes when the connection closes. End a read-only session with `ROLLBACK;`.
+
 ## Limits
 
 - `COPY`, psql scripts, shell escapes, two-phase commits and transaction aliases such as `END` remain disabled.
 - The transaction guard does not validate `WHERE` clauses or replace database privileges. Sequence increments and external effects from functions can survive rollback.
-- In Rust a supplied URI sets the connection destination. `PGSSLMODE` and `PGSSLROOTCERT` override its TLS settings. With no URI, use `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE`.
+- The supported options cover common invocations. See [issue #2](https://github.com/rogierslag/spsql/issues/2) for remaining compatibility work, including `-c`, `-f`, service files and psql metacommands.
 
 ## Download a build
 
@@ -82,6 +92,14 @@ Run `make test` as a regular user with Python 3, `openssl`, `initdb`, `pg_ctl`, 
 
 The same suite runs against both clients. It checks which rows survive a lost connection, including when PostgreSQL commits but the reply never reaches the client. It exercises `Ctrl+C` in a pseudo-terminal and checks that each client streams two million rows with peak resident memory below 128 MiB.
 
-The SQL comparison with `psql` includes 128 generated cases per run. Use `SPSQL_FUZZ_SEED=123 make test` to try a different reproducible set.
+The CLI suite compares the database and user reported by the server, checks complete output for piped queries and tests transaction refusals. The SQL comparison with `psql` adds 128 generated cases per run. CI uses the GitHub Actions run ID as the seed. To reproduce a run, use `SPSQL_FUZZ_SEED=123 make test` with the seed from its log and the same Python version.
+
+To repeat the full suite with 25 different seeds, run
+
+```sh
+make && for seed in $(seq 42731 42755); do
+  SPSQL_FUZZ_SEED=$seed bash tests/test.sh || break
+done
+```
 
 GitHub Actions runs both clients against the latest patch release of every [supported PostgreSQL major version](https://www.postgresql.org/support/versioning/) on each platform. CI checks the running server version before testing. Run `bash tests/supported.sh` with `curl` and `jq` to see the current list.

@@ -230,7 +230,9 @@ impl Wire {
                             }
                         }
                     }
-                    writeln!(out)?;
+                    if !first || !format.unaligned {
+                        writeln!(out)?;
+                    }
                 }
                 Message::CommandComplete(done) => {
                     if !hidden && has_fields && format.unaligned {

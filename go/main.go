@@ -238,6 +238,9 @@ func execute(db *pgconn.PgConn, sql string, output outputOptions) error {
 			continue
 		}
 		rows++
+		if output.unaligned && len(fields) == 0 {
+			continue
+		}
 		for i, cell := range result.Values() {
 			if cell == nil && !output.unaligned {
 				field(i, "<NULL>")
@@ -256,8 +259,12 @@ func execute(db *pgconn.PgConn, sql string, output outputOptions) error {
 	if err != nil {
 		return err
 	}
-	if !hidden && len(fields) > 0 && output.unaligned {
+	// A SELECT can return rows without columns.
+	if !hidden && output.unaligned && (len(fields) > 0 || tag.Select()) {
 		if !output.tuples {
+			if len(fields) == 0 {
+				fmt.Println()
+			}
 			suffix := "s"
 			if rows == 1 {
 				suffix = ""

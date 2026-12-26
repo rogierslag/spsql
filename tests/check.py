@@ -102,6 +102,17 @@ def check(binary):
         send("SELECT 1;", "FAILED", "Refused")
         send("ROLLBACK;", "LOCKED")
         send("BEGIN;")
+        # A deferred constraint can fail after the operator confirms COMMIT.
+        send("CREATE TEMP TABLE pending(i int UNIQUE DEFERRABLE INITIALLY DEFERRED);")
+        send("INSERT INTO pending VALUES (1), (1);")
+        send(insert)
+        p.stdin.write(b"COMMIT;\n")
+        p.stdin.flush()
+        code = re.search(r"Type ([a-f0-9]{8}) to commit", read_until(p, b"to commit: "))[1]
+        send(code, "LOCKED", "duplicate key")
+        send(insert, "LOCKED", "Refused")
+        assert query("TABLE checks") == ""
+        send("BEGIN;")
         send(insert)
         send("COMMIT;\nno", expected="cancelled")
         assert query("SELECT count(*) FROM checks") == "0"

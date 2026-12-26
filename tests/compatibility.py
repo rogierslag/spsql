@@ -183,6 +183,173 @@ DELETE FROM sample /* ; /* nested */ */ -- ;
 WHERE id = 1;
 SELECT id FROM sample;
 """, "-qAt")
+    def test_repeated_connection_options(self):
+        for short, long, bad, good in [
+            ("-d", "--dbname", "missing", "space db"),
+            ("-U", "--username", "missing", user),
+            ("-p", "--port", "1", port),
+            ("-h", "--host", str(root / "missing"), str(root)),
+        ]:
+            with self.subTest(option=short):
+                self.destination(short, bad, long, good)
+
+    def test_attached_option_values(self):
+        self.destination(f"-h{root}", f"-p{port}", f"-U{user}", "-dspsql_test")
+
+    def test_dsn_over_flags(self):
+        self.destination("-h", str(root / "missing"), "-p", "1", "-U", "missing",
+                         "-d", dsn + " dbname=spsql_test")
+
+    def test_uri_query_over_defaults(self):
+        self.destination(uri + "/spsql_test?dbname=space%20db", PGDATABASE="missing")
+
+    def test_bad_password_is_not_printed(self):
+        secret = "invalid-test-value"
+        for binary in clients:
+            with self.subTest(binary=binary.name):
+                result = invoke(binary, [f"postgresql://{user}:{secret}@localhost:{port}/spsql_test"],
+                                PGSSLMODE="verify-full", PGSSLROOTCERT=str(root / "ca.crt"))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(secret, result.stdout + result.stderr)
+
+    def test_no_silent_fallback(self):
+        # The default Unix socket works. Using it after ignoring these
+        # settings would incorrectly connect to a different destination.
+        for settings in [
+            dict(PGHOSTADDR="127.0.0.1", PGSSLMODE="disable"),
+            dict(PGSERVICE="missing", PGSERVICEFILE=str(root / "missing.conf")),
+        ]:
+            for binary in ["psql", *clients]:
+                with self.subTest(binary=binary, settings=settings):
+                    result = invoke(binary, **settings)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn("identity=", result.stdout)
+                    self.assertNotIn("[LOCKED]", result.stdout)
+
+    def test_repeated_separator(self):
+        self.output("SELECT 1, 2, 3;", "-qAt", "-F", ",", "--field-separator=::")
+
+    def test_empty_separator(self):
+        self.output("SELECT 'A', 'B', 'C';", "-qAt", "-F", "")
+
+    def test_zero_column_rows(self):
+        for flags in ["-qA", "-qAt"]:
+            with self.subTest(flags=flags):
+                self.output("SELECT FROM generate_series(1,2);\nSELECT FROM generate_series(1,0);", flags)
+
+    def test_wide_rows(self):
+        self.output("SELECT repeat('é', 65537), 3, NULL;", "-qAt")
+
+    def test_types(self):
+        self.output("""SELECT 1.2300::numeric, 'NaN'::float, 'infinity'::date, false,
+                    '2026-03-01 01:02:03.123456'::timestamp, ARRAY['a,b',NULL,''], 'aa'::bytea,
+                    '{"a":[true,null]}'::jsonb, '12345678-1234-1234-1234-123456789abc'::uuid;""", "-qAt")
+
+    def test_returning(self):
+        self.output("""CREATE TEMP TABLE pending (id int);
+INSERT INTO pending VALUES (1),(2) RETURNING id;
+UPDATE pending SET id=id+1 WHERE id=2 RETURNING id;
+DELETE FROM pending WHERE id=1 RETURNING id;
+TABLE pending;""", "-qAt")
+
+    def test_crlf_and_no_final_newline(self):
+        for binary in clients:
+            with self.subTest(binary=binary.name):
+                result = invoke(binary, ["-qAt"], "BEGIN;\r\nSELECT 7; -- ;\r\nROLLBACK;")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "7\n", ""))
+
+    def test_non_ascii_transaction_names(self):
+        for binary in clients:
+            for word in ["BEGıN", "COMMıT", "ROLLBACK"]:
+                with self.subTest(binary=binary.name, word=word):
+                    start = "" if word.startswith("B") else "BEGIN;\n"
+                    result = invoke(binary, ["-qAt"], start + word + ";\n")
+                    self.assertIn("Refused", result.stderr)
+                    self.assertNotIn("to commit", result.stderr)
+
+    def test_meta_commands_in_literals(self):
+        self.output("SELECT $tag$first;\n\\q\n\\r\nlast$tag$;", "-qAt")
+
+    def test_reset_pending_input(self):
+        for binary in clients:
+            with self.subTest(binary=binary.name):
+                result = invoke(binary, ["-qAt"], "BEGIN;\nSELECT 3 +\n\\r\nSELECT 8;\nROLLBACK;")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "8\n", ""))
+
+    def test_rejected_encoding_change(self):
+        for binary in clients:
+            for setting in ["standard_conforming_strings=off", "client_encoding='LATIN1'"]:
+                with self.subTest(binary=binary.name, setting=setting):
+                    result = invoke(binary, ["-qAt"], f"BEGIN;\nSET {setting};\nSELECT 17;\nROLLBACK;")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("requires UTF8", result.stderr)
+                    self.assertEqual(result.stdout, "")
+
+    def test_statement_timeout(self):
+        for binary in clients:
+            with self.subTest(binary=binary.name):
+                result = invoke(binary, ["-qAt"], "BEGIN;\nSELECT pg_sleep(2);\nSELECT 9;\nROLLBACK;",
+                                PGOPTIONS="-c statement_timeout=150ms")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("statement timeout", result.stderr)
+                self.assertIn("Refused", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_read_only(self):
+        for binary in clients:
+            with self.subTest(binary=binary.name):
+                result = invoke(binary, ["-qAt"], "BEGIN;\nINSERT INTO checks VALUES (83);\nROLLBACK;",
+                                PGOPTIONS="-c default_transaction_read_only=on")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("read-only", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_quiet_commit_eof(self):
+        for binary in clients:
+            with self.subTest(binary=binary.name):
+                result = invoke(binary, ["-qAt"], "BEGIN;\nINSERT INTO checks VALUES (99);\nCOMMIT;\n")
+                self.assertEqual(result.returncode, 1)
+                self.assertRegex(result.stderr, "Type [0-9a-f]{8} to commit")
+                self.assertIn("Commit cancelled", result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(sp.check_output(["psql", "-XAtc", "TABLE checks"]), b"")
+
+    def test_repeated_switches(self):
+        self.output("SELECT 1, 2;", "-qAt", "--quiet", "-At")
+
+    def test_late_query_error(self):
+        sql = """BEGIN;
+SELECT 100000/(i-10000) FROM generate_series(1,10000) i;
+SELECT 'blocked';
+ROLLBACK;
+BEGIN;
+SELECT 'recovered';
+ROLLBACK;"""
+        for binary in clients:
+            with self.subTest(binary=binary.name):
+                result = invoke(binary, ["-qAt"], sql)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("division by zero", result.stderr)
+                self.assertIn("Refused", result.stderr)
+                self.assertTrue(result.stdout.startswith("-10\n"))
+                self.assertNotIn("blocked", result.stdout)
+                self.assertTrue(result.stdout.endswith("recovered\n"))
+
+    def test_invalid_utf8_input(self):
+        for binary in clients:
+            with self.subTest(binary=binary.name):
+                result = sp.run([binary, "-qAt"], input=b"BEGIN;\nSELECT '\xff';\nROLLBACK;\n",
+                                capture_output=True, timeout=8)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, b"")
+                self.assertTrue(result.stderr)
+
+    def test_empty_result_header(self):
+        self.output('SELECT 1 AS "empty|column" WHERE false;', "-qA")
+
+    def test_multibyte_separator(self):
+        self.output("SELECT 'é', NULL, '東京';", "-qA", "-F", " → ")
+
 
 if __name__ == "__main__":
     unittest.main()

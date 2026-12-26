@@ -4,7 +4,9 @@ Forget to run `BEGIN;` in psql and your next update can be committed immediately
 
 ## Try it
 
-Use a disposable database first. Use `-h` for the host, `-p` for the port, `-U` for the user and `-d` for the database. You can also pass the database and user as positional arguments. Explicit parameters in a connection string take precedence over command-line defaults. Omitted values fall back to `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE`. Keep credentials out of the URI and shell history. Go supports `.pgpass`. Rust reads `PGPASSWORD` and does not read `.pgpass`. For remote connections, configure certificate verification with `PGSSLMODE=verify-full` and the appropriate root certificate.
+Use a disposable database first. Use `-h` for the host, `-p` for the port, `-U` for the user and `-d` for the database. You can also pass the database and user as positional arguments. Explicit parameters in a connection string take precedence over command-line defaults. Omitted values fall back to `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE`. Both clients refuse to connect when `PGHOSTADDR` is set. Rust also rejects `PGSERVICE`. Use `PGHOST` or `-h` to specify the destination explicitly.
+
+Keep credentials out of the URI and shell history. Go supports `.pgpass`. Rust reads `PGPASSWORD` and does not read `.pgpass`. For remote connections, configure certificate verification with `PGSSLMODE=verify-full` and the appropriate root certificate.
 
 ```sh
 ./bin/spsql-go -h localhost -p 5432 -U operator -d postgres

@@ -39,6 +39,9 @@ func (output *outputOptions) connectionArgs(args []string) (string, error) {
 		flags.Usage()
 		return "", pflag.ErrHelp
 	}
+	if os.Getenv("PGHOSTADDR") != "" {
+		return "", errors.New("PGHOSTADDR is unsupported. Specify PGHOST explicitly")
+	}
 	if output.unaligned && !flags.Changed("field-separator") {
 		output.separator = "|"
 	}

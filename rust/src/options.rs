@@ -17,20 +17,20 @@ pub struct Output {
 pub fn parse() -> Result<Option<(Config, Output)>, String> {
     let mut flags = Options::new();
     flags
-        .optopt("h", "host", "host or socket directory", "HOST")
-        .optopt("p", "port", "server port", "PORT")
-        .optopt("U", "username", "database user", "USER")
-        .optopt(
+        .optmulti("h", "host", "host or socket directory", "HOST")
+        .optmulti("p", "port", "server port", "PORT")
+        .optmulti("U", "username", "database user", "USER")
+        .optmulti(
             "d",
             "dbname",
             "database name or connection string",
             "DBNAME",
         )
-        .optflag("q", "quiet", "suppress status messages")
-        .optflag("t", "tuples-only", "omit column names")
-        .optflag("A", "no-align", "unaligned output")
-        .optopt("F", "field-separator", "column separator", "SEP")
-        .optflag("", "help", "show help");
+        .optflagmulti("q", "quiet", "suppress status messages")
+        .optflagmulti("t", "tuples-only", "omit column names")
+        .optflagmulti("A", "no-align", "unaligned output")
+        .optmulti("F", "field-separator", "column separator", "SEP")
+        .optflagmulti("", "help", "show help");
     let m = flags
         .parse(env::args().skip(1))
         .map_err(|_| "invalid arguments")?;
@@ -41,11 +41,16 @@ pub fn parse() -> Result<Option<(Config, Output)>, String> {
         );
         return Ok(None);
     }
+    for key in ["PGHOSTADDR", "PGSERVICE"] {
+        if env::var_os(key).is_some_and(|s| !s.is_empty()) {
+            return Err(format!("{key} is unsupported. Specify PGHOST explicitly"));
+        }
+    }
     let mut pos = m.free.iter().cloned();
-    let db = m.opt_str("dbname").or_else(|| pos.next());
-    let user = m.opt_str("username").or_else(|| pos.next());
-    let host = m.opt_str("host");
-    let port = m.opt_str("port");
+    let db = m.opt_strs("dbname").pop().or_else(|| pos.next());
+    let user = m.opt_strs("username").pop().or_else(|| pos.next());
+    let host = m.opt_strs("host").pop();
+    let port = m.opt_strs("port").pop();
     if pos.next().is_some()
         || [&db, &user, &host, &port]
             .iter()
@@ -96,7 +101,8 @@ pub fn parse() -> Result<Option<(Config, Output)>, String> {
         unaligned,
         raw: unaligned && !io::stdout().is_terminal(),
         separator: m
-            .opt_str("field-separator")
+            .opt_strs("field-separator")
+            .pop()
             .unwrap_or_else(|| if unaligned { "|" } else { "\t" }.into()),
     };
     Ok(Some((cfg, output)))

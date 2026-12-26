@@ -1,3 +1,6 @@
+mod scan;
+mod wire;
+use scan::Scanner;
 mod db;
 use rustyline::{DefaultEditor, error::ReadlineError};
 use std::{
@@ -23,30 +26,7 @@ fn read(editor: &mut DefaultEditor, prompt: &str) -> Result<Option<String>, Read
     io::stdout().flush()?;
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
-    Ok(line.strip_suffix('\n').map(str::to_owned))
-}
-fn allowed(sql: &str) -> bool {
-    matches!(
-        sql.split_whitespace()
-            .next()
-            .unwrap_or("")
-            .to_ascii_uppercase()
-            .as_str(),
-        "SELECT"
-            | "INSERT"
-            | "UPDATE"
-            | "DELETE"
-            | "WITH"
-            | "VALUES"
-            | "TABLE"
-            | "SHOW"
-            | "EXPLAIN"
-            | "MERGE"
-            | "TRUNCATE"
-            | "CREATE"
-            | "ALTER"
-            | "DROP"
-    )
+    Ok((!line.is_empty()).then(|| line.strip_suffix('\n').unwrap_or(&line).to_owned()))
 }
 const TRANSACTION_LIMITS: &str = "SELECT pg_catalog.set_config(name,
        least(nullif(setting::int, 0), cap_ms)::text, true) AS effective_timeout,
@@ -73,7 +53,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut editor = DefaultEditor::new()?;
     let mut db = db::Connection::open(&args.join(""))?;
-    println!("Use BEGIN; to start, end SQL lines with ; and quit with \\q.");
+    println!("Use BEGIN; to start, end SQL statements with ; and quit with \\q.");
+    let mut scanner = Scanner::default();
     let mut pending = String::new();
     loop {
         let state = db.state();
@@ -86,33 +67,47 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Some(l) => l,
             None => break,
         };
-        match line.trim() {
-            "\\q" => break,
-            "\\r" => {
-                pending.clear();
-                continue;
+        if !scanner.open() {
+            match line.trim() {
+                "\\q" => break,
+                "\\r" => {
+                    pending.clear();
+                    scanner = Scanner::default();
+                    continue;
+                }
+                _ => (),
             }
-            "" if pending.is_empty() => continue,
-            _ => (),
         }
+        if line.contains('\0') {
+            return Err("invalid SQL input".into());
+        }
+        let start = pending.len();
         pending.push_str(&line);
         pending.push('\n');
-        if !line.trim_end().ends_with(';') {
+        if !scanner.feed(&pending[start..]) {
+            if scanner.empty() {
+                pending.clear()
+            }
             continue;
         }
-        let input = std::mem::take(&mut pending);
-        let sql = input.trim();
-        let command = sql.strip_suffix(';').unwrap().trim().to_ascii_uppercase();
-        match (state, command.as_str()) {
+        let sql = std::mem::take(&mut pending);
+        let current = std::mem::take(&mut scanner);
+        match (state, current.command()) {
             ("LOCKED", "BEGIN") => {
                 db.execute("BEGIN")?;
                 if db.state() == "TX" {
                     db.execute(TRANSACTION_LIMITS)?;
                 }
             }
-            ("LOCKED", _) => println!("Refused. Use BEGIN; first."),
+            ("LOCKED", _) => {
+                db.failed = true;
+                println!("Refused. Use BEGIN; first.")
+            }
             (_, "ROLLBACK") => db.execute("ROLLBACK")?,
-            ("FAILED", _) => println!("Refused. Use ROLLBACK; first."),
+            ("FAILED", _) => {
+                db.failed = true;
+                println!("Refused. Use ROLLBACK; first.")
+            }
             ("TX", "COMMIT") => {
                 let mut bytes = [0u8; 4];
                 File::open("/dev/urandom")?.read_exact(&mut bytes)?;
@@ -121,37 +116,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if answer.as_deref().map(str::trim) == Some(&code) {
                     db.execute("COMMIT")?
                 } else {
+                    db.failed = true;
                     println!("Commit cancelled.")
                 }
             }
-            ("TX", _) if allowed(sql) => db.execute(sql)?,
-            _ => println!("Refused. Unsupported statement."),
+            ("TX", _) if current.allowed() => db.execute(&sql)?,
+            _ => {
+                db.failed = true;
+                println!("Refused. Unsupported statement.")
+            }
         }
+    }
+    if !io::stdin().is_terminal() && (db.failed || !scanner.empty()) {
+        return Err("input failed or incomplete".into());
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn statement_allowlist() {
-        for sql in [
-            "SELECT 1;",
-            "update checks set i=2;",
-            "WITH c AS (SELECT 1) SELECT * FROM c;",
-        ] {
-            assert!(allowed(sql), "{sql}");
-        }
-        for sql in [
-            "COMMIT;",
-            "END;",
-            "ROLLBACK;",
-            "/* */ END;",
-            "PREPARE TRANSACTION 'tx';",
-            "COPY checks FROM STDIN;",
-        ] {
-            assert!(!allowed(sql), "{sql}");
-        }
-    }
 }

@@ -1,0 +1,180 @@
+// Scan physical lines without rewriting SQL or splitting batches.
+#[derive(Default, Debug)]
+pub struct Scanner {
+    quote: u8,
+    escape: bool,
+    continued_escape: bool,
+    dollar: Vec<u8>,
+    depth: usize,
+    first: String,
+    second: String,
+    ended: bool,
+}
+fn letter(c: u8) -> bool {
+    c.is_ascii_alphabetic() || c == b'_' || c >= 128
+}
+fn ident(c: u8) -> bool {
+    letter(c) || c.is_ascii_digit()
+}
+impl Scanner {
+    pub fn open(&self) -> bool {
+        self.quote != 0 || !self.dollar.is_empty() || self.depth > 0
+    }
+    pub fn empty(&self) -> bool {
+        self.first.is_empty() && !self.open()
+    }
+    fn token(&mut self, word: &str) {
+        if self.first.is_empty() {
+            self.first = word.to_ascii_uppercase()
+        } else if self.second.is_empty() {
+            self.second = word.to_ascii_uppercase()
+        }
+        self.ended = false;
+        self.continued_escape = false;
+    }
+    // Include the newline so a backslash in an escape string can consume it.
+    pub fn feed(&mut self, line: &str) -> bool {
+        let b = line.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            let c = b[i];
+            let next = b.get(i + 1).copied().unwrap_or(0);
+            if self.depth > 0 {
+                match (c, next) {
+                    (b'/', b'*') => {
+                        self.depth += 1;
+                        i += 2
+                    }
+                    (b'*', b'/') => {
+                        self.depth -= 1;
+                        i += 2
+                    }
+                    _ => i += 1,
+                }
+            } else if !self.dollar.is_empty() {
+                if b[i..].starts_with(&self.dollar) {
+                    i += self.dollar.len();
+                    self.dollar.clear()
+                } else {
+                    i += 1
+                }
+            } else if self.quote != 0 {
+                i += 1;
+                if self.escape && c == b'\\' {
+                    i += 1
+                } else if c == self.quote {
+                    if next == c {
+                        i += 1
+                    } else {
+                        self.continued_escape = self.escape;
+                        self.quote = 0
+                    }
+                }
+            } else {
+                match c {
+                    b'-' if next == b'-' => {
+                        i += 2;
+                        while i < b.len() && !matches!(b[i], b'\n' | b'\r') {
+                            i += 1
+                        }
+                    }
+                    b'/' if next == b'*' => {
+                        self.continued_escape = false;
+                        self.depth = 1;
+                        i += 2
+                    }
+                    b' ' | b'\t' | b'\n' | b'\r' | 12 | 11 => i += 1,
+                    b';' => {
+                        if self.ended {
+                            self.token(";")
+                        }
+                        self.continued_escape = false;
+                        self.ended = true;
+                        i += 1
+                    }
+                    b'\'' | b'"' => {
+                        // PostgreSQL concatenates adjacent string literals across newlines.
+                        let continued = self.continued_escape;
+                        self.token("?");
+                        self.quote = c;
+                        self.escape = c == b'\''
+                            && (continued
+                                || i > 0
+                                    && matches!(b[i - 1], b'e' | b'E')
+                                    && (i == 1 || !ident(b[i - 2]) && b[i - 2] != b'$'));
+                        i += 1;
+                    }
+                    b'$' if next == b'$' || letter(next) => {
+                        let mut j = i + 1;
+                        while j < b.len() && ident(b[j]) {
+                            j += 1
+                        }
+                        self.token("?");
+                        if b.get(j) == Some(&b'$') {
+                            self.dollar = b[i..=j].to_vec();
+                            i = j + 1
+                        } else {
+                            i += 1
+                        }
+                    }
+                    _ if letter(c) => {
+                        let start = i;
+                        while i < b.len() && (ident(b[i]) || b[i] == b'$') {
+                            i += 1
+                        }
+                        self.token(&line[start..i])
+                    }
+                    _ => {
+                        self.token("?");
+                        i += 1
+                    }
+                }
+            }
+        }
+        self.ended && !self.open()
+    }
+    pub fn command(&self) -> &str {
+        if self.second.is_empty() {
+            &self.first
+        } else {
+            ""
+        }
+    }
+    pub fn allowed(&self) -> bool {
+        match self.first.as_str() {
+            "ROLLBACK" => self.second == "TO",
+            "PREPARE" => self.second != "TRANSACTION",
+            "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "WITH" | "VALUES" | "TABLE" | "SHOW"
+            | "EXPLAIN" | "MERGE" | "TRUNCATE" | "CREATE" | "ALTER" | "DROP" | "SAVEPOINT"
+            | "RELEASE" | "COMMENT" | "GRANT" | "REVOKE" | "LOCK" | "ANALYZE" | "ANALYSE"
+            | "REFRESH" | "REINDEX" | "CLUSTER" | "DECLARE" | "FETCH" | "MOVE" | "CLOSE"
+            | "CALL" | "DO" | "SET" | "RESET" | "NOTIFY" | "LISTEN" | "UNLISTEN" | "SECURITY"
+            | "IMPORT" | "EXECUTE" | "DEALLOCATE" => true,
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn statements() {
+        for (line, complete, allowed, command) in [
+            ("/* comment */ COMMIT; -- ok", true, false, "COMMIT"),
+            ("END;", true, false, "END"),
+            ("PREPARE /* x */ TRANSACTION 'tx';", true, false, ""),
+            ("COPY checks FROM STDIN;", true, false, ""),
+            ("DELETE FROM t -- comment;", false, true, ""),
+            ("SELECT(1);", true, true, ""),
+            ("SELECT $x$foo;", false, true, ""),
+            ("COMMIT; DELETE FROM t;", true, false, ""),
+            ("ROLLBACK TO x;", true, true, ""),
+        ] {
+            let mut scan = Scanner::default();
+            assert_eq!(scan.feed(line), complete, "{line}");
+            assert_eq!(scan.allowed(), allowed, "{line}");
+            assert_eq!(scan.command(), command, "{line}");
+        }
+    }
+}

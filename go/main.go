@@ -11,7 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"text/tabwriter"
+	"unicode/utf8"
 
 	"github.com/chzyer/readline"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -53,7 +53,8 @@ func run() error {
 	}
 	defer db.Close(ctx)
 	var read func(string) (string, error)
-	if readline.IsTerminal(int(os.Stdin.Fd())) {
+	interactive := readline.IsTerminal(int(os.Stdin.Fd()))
+	if interactive {
 		terminal, err := readline.NewEx(&readline.Config{DisableAutoSaveHistory: true, HistoryLimit: 100})
 		if err != nil {
 			return err
@@ -69,63 +70,102 @@ func run() error {
 		}
 	} else {
 		reader := bufio.NewReader(os.Stdin)
-		read = func(prompt string) (string, error) { fmt.Print(prompt); return reader.ReadString('\n') }
+		read = func(prompt string) (string, error) {
+			fmt.Print(prompt)
+			line, e := reader.ReadString('\n')
+			if e == io.EOF && line != "" {
+				e = nil
+			}
+			return line, e
+		}
 	}
 	label := fmt.Sprintf("%s@%s/%s", cfg.User, db.Conn().RemoteAddr(), cfg.Database)
-	fmt.Println("Use BEGIN; to start, end SQL lines with ; and quit with \\q.")
-	var pending string
+	fmt.Println("Use BEGIN; to start, end SQL statements with ; and quit with \\q.")
+	var pending strings.Builder
+	var scan scanner
+	failed := false
+	finish := func() error {
+		if !interactive && (failed || scan.first != "" || scan.open()) {
+			return errors.New("input failed or incomplete")
+		}
+		return nil
+	}
+	exec := func(sql string) error {
+		err := execute(db, sql)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if db.IsClosed() || !errors.As(err, &pgErr) {
+				return fmt.Errorf("session stopped, verify any pending commit: %w", err)
+			}
+			failed = true
+			fmt.Println(safe(err.Error()))
+		}
+		return nil
+	}
 	for {
+		if db.ParameterStatus("standard_conforming_strings") != "on" || db.ParameterStatus("client_encoding") != "UTF8" {
+			return errors.New("requires UTF8 and standard_conforming_strings=on")
+		}
 		state := map[byte]string{'I': "LOCKED", 'T': "TX", 'E': "FAILED"}[db.TxStatus()]
 		if db.IsClosed() || state == "" {
 			return errors.New("connection unavailable")
 		}
 		prompt := fmt.Sprintf("%s [%s]> ", safe(label), state)
-		if pending != "" {
+		if pending.Len() != 0 {
 			prompt = "... "
 		}
 		line, e := read(prompt)
 		if errors.Is(e, readline.ErrInterrupt) {
-			pending = ""
+			pending.Reset()
+			scan = scanner{}
 			continue
 		}
 		if e == io.EOF {
-			return nil
+			return finish()
 		}
 		if e != nil {
 			return e
 		}
 		s := strings.TrimSpace(line)
-		if s == "\\q" {
-			return nil
+		if !scan.open() && s == "\\q" {
+			return finish()
 		}
-		if s == "\\r" {
-			pending = ""
+		if !scan.open() && s == "\\r" {
+			pending.Reset()
+			scan = scanner{}
 			continue
 		}
-		if s == "" && pending == "" {
+		line = strings.TrimSuffix(line, "\n") + "\n"
+		if !utf8.ValidString(line) || strings.IndexByte(line, 0) >= 0 {
+			return errors.New("invalid SQL input")
+		}
+		pending.WriteString(line)
+		if !scan.feed(line) {
+			if scan.first == "" && !scan.open() {
+				pending.Reset()
+			}
 			continue
 		}
-		// Preserve whitespace inside multiline string literals.
-		pending += strings.TrimSuffix(line, "\n") + "\n"
-		if !strings.HasSuffix(s, ";") {
-			continue
-		}
-		sql := strings.TrimSpace(pending)
-		pending = ""
-		command := strings.TrimSpace(strings.TrimSuffix(sql, ";"))
+		sql := pending.String()
+		current := scan
+		pending.Reset()
+		scan = scanner{}
+		command := current.command()
 		switch {
 		case state == "LOCKED":
-			if !strings.EqualFold(command, "BEGIN") {
+			if command != "BEGIN" {
+				failed = true
 				fmt.Println("Refused. Use BEGIN; first.")
 				continue
 			}
 			sql = "BEGIN"
-		case strings.EqualFold(command, "ROLLBACK"):
+		case command == "ROLLBACK":
 			sql = "ROLLBACK"
 		case state == "FAILED":
+			failed = true
 			fmt.Println("Refused. Use ROLLBACK; first.")
 			continue
-		case strings.EqualFold(command, "COMMIT"):
+		case command == "COMMIT":
 			var token [4]byte
 			if _, err := rand.Read(token[:]); err != nil {
 				return err
@@ -133,34 +173,27 @@ func run() error {
 			code := fmt.Sprintf("%x", token)
 			answer, e := read("Type " + code + " to commit: ")
 			if e != nil || strings.TrimSpace(answer) != code {
+				failed = true
 				fmt.Println("Commit cancelled.")
 				continue
 			}
 			sql = "COMMIT"
 		default:
-			if !allowed(sql) {
+			if !current.allowed() {
+				failed = true
 				fmt.Println("Refused. Unsupported statement.")
 				continue
 			}
 		}
-		if err := execute(db, sql); err != nil {
+		if err := exec(sql); err != nil {
 			return err
 		}
 		if sql == "BEGIN" && db.TxStatus() == 'T' {
-			if err := execute(db, transactionLimits); err != nil {
+			if err := exec(transactionLimits); err != nil {
 				return err
 			}
 		}
 	}
-}
-
-func allowed(sql string) bool {
-	word := strings.Fields(sql)[0]
-	switch strings.ToUpper(word) {
-	case "SELECT", "INSERT", "UPDATE", "DELETE", "WITH", "VALUES", "TABLE", "SHOW", "EXPLAIN", "MERGE", "TRUNCATE", "CREATE", "ALTER", "DROP":
-		return true
-	}
-	return false
 }
 
 func safe(s string) string {
@@ -171,32 +204,38 @@ func safe(s string) string {
 func execute(db *pgconn.PgConn, sql string) error {
 	ctx := context.Background()
 	// ExecParams enforces a single statement even with zero parameters.
-	result := db.ExecParams(ctx, sql, nil, nil, nil, nil).Read()
-	if result.Err != nil {
-		if db.IsClosed() {
-			return fmt.Errorf("connection lost during execution, outcome unknown: %w", result.Err)
+	result := db.ExecParams(ctx, sql, nil, nil, nil, nil)
+	out := bufio.NewWriter(os.Stdout)
+	for i, f := range result.FieldDescriptions() {
+		if i > 0 {
+			out.WriteByte('\t')
 		}
-		fmt.Println(safe(result.Err.Error()))
-		return nil
+		out.WriteString(safe(f.Name))
 	}
-	out := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	for _, f := range result.FieldDescriptions {
-		fmt.Fprintf(out, "%s\t", safe(f.Name))
+	if len(result.FieldDescriptions()) > 0 {
+		out.WriteByte('\n')
 	}
-	if len(result.FieldDescriptions) > 0 {
-		fmt.Fprintln(out)
-	}
-	for _, row := range result.Rows {
-		for _, cell := range row {
-			value := "<NULL>"
-			if cell != nil {
-				value = safe(string(cell))
+	for result.NextRow() {
+		for i, cell := range result.Values() {
+			if i > 0 {
+				out.WriteByte('\t')
 			}
-			fmt.Fprintf(out, "%s\t", value)
+			if cell == nil {
+				out.WriteString("<NULL>")
+			} else {
+				out.WriteString(safe(string(cell)))
+			}
 		}
-		fmt.Fprintln(out)
+		if err := out.WriteByte('\n'); err != nil {
+			return err
+		}
 	}
-	out.Flush()
-	fmt.Println(result.CommandTag.String())
-	return nil
+	tag, err := result.Close()
+	if flushErr := out.Flush(); flushErr != nil {
+		return flushErr
+	}
+	if err == nil {
+		fmt.Println(tag.String())
+	}
+	return err
 }

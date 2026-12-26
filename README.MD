@@ -35,18 +35,31 @@ Enter the displayed random code to confirm a commit. Any other answer leaves the
 
 ## What the clients enforce
 
-Go uses pgx with PgConn.TxStatus and ExecParams. Rust uses postgres-client with tx_status and query_typed, rustls for TLS and rustyline for terminal input. Both use a single connection and the extended query protocol, even for SQL without parameters. PostgreSQL rejects multiple statements in one request. A rejected batch can put the transaction in FAILED. There is no automatic reconnect.
+Both clients use a single connection and the extended query protocol, even for SQL without parameters. PostgreSQL rejects multiple statements in one request. A rejected batch can put the transaction in `FAILED`. There is no automatic reconnect.
+
+Go uses pgx with `PgConn.TxStatus` and `ExecParams`. Rust uses `postgres-client` for connection setup, `rustls` for TLS and `postgres-protocol` to read rows and the transaction status from PostgreSQL's `ReadyForQuery` message.
 
 Each BEGIN sets local limits of 5 seconds for lock acquisition and 5 minutes idle in a transaction. The clients retain shorter server limits. Use `PGOPTIONS` for shorter values, for example `PGOPTIONS='-c lock_timeout=1s' ./bin/spsql-go`. These settings apply to the transaction and can be changed by SQL functions. The prompt shows the last server response. An idle disconnect may only become visible on the next query.
 
-## Scope of this first version
+## Input and output
 
-- End a statement with a semicolon at the end of a line. Each such line completes the current input, including in pasted text. Avoid multiline literals with a semicolon at the end of an intermediate line. Leading comments and trailing inline comments are unsupported.
-- The first whitespace-delimited word must be SELECT, INSERT, UPDATE, DELETE, WITH, VALUES, TABLE, SHOW, EXPLAIN, MERGE, TRUNCATE, CREATE, ALTER or DROP. Transaction commands are matched separately. No COPY, psql scripts or shell escapes.
-- Results are buffered in memory. Limit large queries. SQL errors are interactive and do not determine the process exit code.
-- This protects against forgetting BEGIN. It does not check WHERE clauses or replace database privileges. Sequence increments and external effects from functions can survive rollback.
+End each statement with a semicolon. Both clients recognise line comments, nested block comments, quoted identifiers, strings, escape strings and dollar-quoted bodies. For example, the semicolon in this comment is part of the comment. The client waits for the `WHERE` clause before sending the delete.
 
-- The Rust client displays common text, integer, floating-point and boolean values directly. Other binary types display the type and hex bytes. Cast a column to text for PostgreSQL formatting, e.g. `SELECT now()::text;`.
+```sql
+DELETE FROM demo -- remove one record;
+WHERE id = 42;
+```
+
+- Send one statement at a time. The clients never split a line into separate queries. A standalone `COMMIT;` always requires confirmation, even with comments.
+- Inside an active transaction you can use ordinary queries, DML, DDL, savepoints, cursors, prepared statements and session settings. The clients keep an explicit list of supported commands. After an SQL error only a full `ROLLBACK;` is accepted.
+- The scanner requires `client_encoding=UTF8` and `standard_conforming_strings=on`. Changing either to an unsupported value closes the session. Use dollar quotes around procedural bodies containing semicolons.
+- Both clients stream tab-separated rows in PostgreSQL text format, escaping control characters. Memory use depends on the size of individual rows. A later error can invalidate results already displayed.
+- With piped or redirected input, the clients keep processing so you can roll back. They exit with status 1 if any statement failed, was refused, a commit was cancelled or input ended mid-statement. Interactive errors return you to the prompt.
+
+## Limits
+
+- `COPY`, psql scripts, shell escapes, two-phase commits and transaction aliases such as `END` remain disabled.
+- The transaction guard does not validate `WHERE` clauses or replace database privileges. Sequence increments and external effects from functions can survive rollback.
 - In Rust a supplied URI sets the connection destination. `PGSSLMODE` and `PGSSLROOTCERT` override its TLS settings. With no URI, use `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE`.
 
 ## Download a build
@@ -65,6 +78,6 @@ tar -xzf spsql-rust-linux-amd64.tar.gz
 
 Run `make go` with Go 1.25 or newer, or `make rust` with stable Rust 1.98 or newer, Cargo and a C compiler for ring. Run `make` to build both in bin/.
 
-Run `make test` as a regular user with Python 3, initdb, pg_ctl, createdb and psql on `PATH`. It starts a temporary PostgreSQL cluster on a private Unix socket, runs the same checks against both clients and shuts the cluster down. A separate psql connection checks which rows were committed.
+Run `make test` as a regular user with Python 3, initdb, pg_ctl, createdb and psql on `PATH`. It starts a temporary PostgreSQL cluster on a private Unix socket, runs the same checks against both clients and shuts the cluster down. A separate psql connection checks which rows were committed. The suite also compares query results with psql inside an open transaction and checks that rows arrive before the query completes.
 
 GitHub Actions runs both clients against the latest patch release of every [supported PostgreSQL major version](https://www.postgresql.org/support/versioning/) on each platform. CI checks the running server version before testing. Run `bash tests/supported.sh` with `curl` and `jq` to see the current list.

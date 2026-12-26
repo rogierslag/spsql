@@ -1,0 +1,245 @@
+// postgres-client's blocking query API collects a Vec<Row>. Use its startup
+// state machine for authentication and TLS, then read text rows one at a time.
+use bytes::BytesMut;
+use fallible_iterator::FallibleIterator;
+use postgres_client::{
+    Config, Host, TxStatus,
+    conn::{ConnCore, StepOutput},
+    tls::build_client_config,
+};
+use postgres_protocol::message::{backend::Message, frontend};
+use rustls::{ClientConnection, StreamOwned};
+use std::{
+    io::{self, Read, Write},
+    net::{TcpStream, ToSocketAddrs},
+    os::unix::net::UnixStream,
+    time::{Duration, Instant},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+trait Socket: Read + Write {
+    fn timeout(&self, time: Option<Duration>) -> io::Result<()>;
+}
+impl Socket for TcpStream {
+    fn timeout(&self, time: Option<Duration>) -> io::Result<()> {
+        self.set_read_timeout(time)?;
+        self.set_write_timeout(time)
+    }
+}
+impl Socket for UnixStream {
+    fn timeout(&self, time: Option<Duration>) -> io::Result<()> {
+        self.set_read_timeout(time)?;
+        self.set_write_timeout(time)
+    }
+}
+impl Socket for StreamOwned<ClientConnection, Box<dyn Socket>> {
+    fn timeout(&self, time: Option<Duration>) -> io::Result<()> {
+        self.sock.timeout(time)
+    }
+}
+
+fn connect(cfg: &Config) -> Result<Box<dyn Socket>> {
+    match cfg.get_host() {
+        Host::Unix(dir) => Ok(Box::new(UnixStream::connect(
+            dir.join(format!(".s.PGSQL.{}", cfg.get_port())),
+        )?)),
+        Host::Tcp(host) => {
+            let mut last = io::Error::other("no addresses for host");
+            for addr in (host.as_str(), cfg.get_port()).to_socket_addrs()? {
+                match TcpStream::connect_timeout(&addr, cfg.get_connect_timeout()) {
+                    Ok(stream) => {
+                        stream.set_nodelay(true)?;
+                        return Ok(Box::new(stream));
+                    }
+                    Err(e) => last = e,
+                }
+            }
+            Err(last.into())
+        }
+    }
+}
+
+pub struct Wire {
+    socket: Box<dyn Socket>,
+    buffer: BytesMut,
+    pub status: TxStatus,
+}
+
+fn check_setting(name: &str, value: &str) -> Result<()> {
+    match (name, value) {
+        ("standard_conforming_strings", "on") | ("client_encoding", "UTF8") => Ok(()),
+        ("standard_conforming_strings", _) | ("client_encoding", _) => {
+            Err("requires UTF8 and standard_conforming_strings=on".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+impl Wire {
+    pub fn open(cfg: Config) -> Result<Self> {
+        let mut socket = connect(&cfg)?;
+        let timeout = cfg.get_connect_timeout();
+        let mut core = ConnCore::new(cfg)?;
+        let start = Instant::now();
+        core.start(Duration::ZERO);
+        loop {
+            socket.timeout(Some(
+                timeout
+                    .checked_sub(start.elapsed())
+                    .ok_or("connection timed out")?,
+            ))?;
+            match core.poll_step(start.elapsed()) {
+                StepOutput::Write => {
+                    let data = core.write_buf();
+                    socket.write_all(data)?;
+                    socket.flush()?;
+                    core.consume_written(data.len());
+                }
+                StepOutput::Read => {
+                    let mut buf = [0; 8192];
+                    let n = socket.read(&mut buf)?;
+                    if n == 0 {
+                        return Err("connection closed during authentication".into());
+                    }
+                    core.read_buf_mut().extend_from_slice(&buf[..n]);
+                    core.on_read(n);
+                }
+                StepOutput::StartTls { server_name, .. } => {
+                    let mut tls = ClientConnection::new(
+                        build_client_config(core.config())?,
+                        server_name.try_into()?,
+                    )?;
+                    tls.complete_io(&mut socket)?;
+                    core.on_tls_established(tls.alpn_protocol());
+                    socket = Box::new(StreamOwned::new(tls, socket));
+                }
+                StepOutput::Closed => {
+                    return Err(core
+                        .take_error()
+                        .unwrap_or(postgres_client::Error::Closed)
+                        .into());
+                }
+                StepOutput::Ready => break,
+            }
+        }
+        socket.timeout(None)?;
+        for name in ["standard_conforming_strings", "client_encoding"] {
+            check_setting(
+                name,
+                core.server_params()
+                    .get(name)
+                    .ok_or("missing PostgreSQL parameter")?,
+            )?;
+        }
+        Ok(Self {
+            socket,
+            buffer: core.read_buf_mut().split(),
+            status: core.tx_status(),
+        })
+    }
+
+    fn receive(&mut self) -> Result<Message> {
+        loop {
+            if let Some(msg) = Message::parse(&mut self.buffer)? {
+                return Ok(msg);
+            }
+            let mut buf = [0; 16384];
+            let n = self.socket.read(&mut buf)?;
+            if n == 0 {
+                return Err("connection closed".into());
+            }
+            self.buffer.extend_from_slice(&buf[..n]);
+        }
+    }
+
+    // A SQL error still requires draining to ReadyForQuery. A transport or
+    // protocol error instead ends the session without retrying the command.
+    pub fn execute(&mut self, sql: &str) -> Result<bool> {
+        let mut buf = BytesMut::new();
+        frontend::parse("", sql, [], &mut buf)?;
+        frontend::bind(
+            "",
+            "",
+            [],
+            [] as [(); 0],
+            |_, _| unreachable!(),
+            [],
+            &mut buf,
+        )
+        .map_err(|_| "could not encode Bind")?;
+        frontend::describe(b'P', "", &mut buf)?;
+        frontend::execute("", 0, &mut buf)?;
+        frontend::sync(&mut buf);
+        self.socket.write_all(&buf)?;
+        self.socket.flush()?;
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        let mut success = true;
+        loop {
+            match self.receive()? {
+                Message::RowDescription(row) => {
+                    let mut fields = row.fields();
+                    let mut first = true;
+                    while let Some(field) = fields.next()? {
+                        if !first {
+                            write!(out, "\t")?
+                        }
+                        first = false;
+                        write!(out, "{}", field.name().escape_debug())?;
+                    }
+                    writeln!(out)?;
+                }
+                Message::DataRow(row) => {
+                    let mut ranges = row.ranges();
+                    let mut first = true;
+                    while let Some(value) = ranges.next()? {
+                        if !first {
+                            write!(out, "\t")?
+                        }
+                        first = false;
+                        match value {
+                            None => write!(out, "<NULL>")?,
+                            Some(range) => write!(
+                                out,
+                                "{}",
+                                std::str::from_utf8(&row.buffer()[range])?.escape_debug()
+                            )?,
+                        }
+                    }
+                    writeln!(out)?;
+                }
+                Message::CommandComplete(done) => writeln!(out, "{}", done.tag()?)?,
+                Message::ErrorResponse(error) => {
+                    success = false;
+                    let mut fields = error.fields();
+                    while let Some(field) = fields.next()? {
+                        if field.type_() == b'M' {
+                            writeln!(
+                                out,
+                                "ERROR: {}",
+                                String::from_utf8_lossy(field.value_bytes()).escape_debug()
+                            )?
+                        }
+                    }
+                }
+                Message::ParameterStatus(p) => check_setting(p.name()?, p.value()?)?,
+                Message::ReadyForQuery(r) => {
+                    self.status = match r.status() {
+                        b'I' => TxStatus::Idle,
+                        b'T' => TxStatus::InTx,
+                        b'E' => TxStatus::FailedTx,
+                        _ => return Err("unknown transaction state".into()),
+                    };
+                    out.flush()?;
+                    return Ok(success);
+                }
+                Message::ParseComplete
+                | Message::BindComplete
+                | Message::NoData
+                | Message::NoticeResponse(_)
+                | Message::NotificationResponse(_) => (),
+                _ => return Err("unexpected server response".into()),
+            }
+        }
+    }
+}

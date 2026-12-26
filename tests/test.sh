@@ -14,3 +14,4 @@ if [[ -n ${1:-} && "$1" != "$((actual / 10000)).$((actual % 10000))" ]]; then
   exit 1
 fi
 python3 tests/check.py
+python3 tests/differential.py

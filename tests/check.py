@@ -78,7 +78,7 @@ def check(binary):
         send("SELECT 'a;b', NULL;", expected="<NULL>")
         send("SELECT 1\n + 2 AS three;", expected="three")
         send(insert, expected="INSERT 0 1")
-        for sql in ["END;", "COMMIT AND CHAIN;", "PREPARE TRANSACTION 'x';", "/*ignore*/ COMMIT;", "BEGIN;"]:
+        for sql in ["END;", "COMMIT AND CHAIN;", "PREPARE TRANSACTION 'x';", "BEGIN;"]:
             send(sql, expected="Refused")
         send("ROLLBACK;", "LOCKED")
         assert query("SELECT count(*) FROM checks") == "0"
@@ -103,7 +103,7 @@ def check(binary):
         send("BEGIN;")
         send("DELETE FROM checks;", expected="DELETE 1")
         p.stdin.close()
-        assert p.wait(timeout=5) == 0
+        assert p.wait(timeout=5) == 1
     assert query("SELECT * FROM checks") == "42"
     query("TRUNCATE checks")
     strict = sp.check_output([binary], text=True,
@@ -113,8 +113,57 @@ def check(binary):
     print(binary.name, "passed")
 
 
+def check_exit_status(binary):
+    for sql, status in [
+        ("BEGIN;\nSELECT 1;\nROLLBACK;", 0),
+        ("BEGIN;\nSELECT 1/0;\nROLLBACK;", 1),
+        ("DELETE FROM users;", 1),
+        ("BEGIN;\nSELECT 'unfinished", 1),
+        ("BEGIN;\n/* guard */ COMMIT; -- challenge\nno\nROLLBACK;", 1),
+        ("BEGIN;\nCOPY users TO STDOUT;\nROLLBACK;", 1),
+    ]:
+        result = sp.run([binary], input=sql, text=True, capture_output=True, timeout=10)
+        assert result.returncode == status, (binary, sql, result)
+        if "challenge" in sql:
+            assert "Commit cancelled." in result.stdout, result
+
+
+def check_streaming(binary):
+    # Hold the last row behind an advisory lock. A buffered client times out
+    # waiting for the lock before it ever prints row 1.
+    with sp.Popen(["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"], stdin=sp.PIPE,
+                  stdout=sp.PIPE) as locker:
+        locker.stdin.write(b"SELECT pg_advisory_lock(1234);\n\\echo locked\n")
+        locker.stdin.flush()
+        read_until(locker, b"locked\n")
+        with sp.Popen([binary], stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.STDOUT) as p:
+            try:
+                p.stdin.write(b"BEGIN;\nSELECT CASE WHEN i = 5001 THEN "
+                              b"pg_advisory_xact_lock(1234)::text ELSE "
+                              b"'streamed-' || i || repeat('x', 64) END "
+                              b"FROM generate_series(1,5001) i;\nROLLBACK;\n")
+                p.stdin.flush()
+                data = b""
+                while b"streamed-1000x" not in data:
+                    assert select.select([p.stdout], [], [], 3)[0], "no streaming output"
+                    chunk = os.read(p.stdout.fileno(), 16384)
+                    assert chunk and len(data) < 500000
+                    data += chunk
+                locker.stdin.close()
+                assert locker.wait(timeout=3) == 0
+                rest, _ = p.communicate(timeout=10)
+                assert p.returncode == 0 and b"SELECT 5001" in rest, rest[-500:]
+            finally:
+                if p.poll() is None:
+                    p.kill()
+    print(binary.name, "streams results")
+
+
 query('CREATE TABLE users (id int, "COMMIT;" text)')
 query("INSERT INTO users VALUES (1, 'still here')")
 query("CREATE TABLE checks (i int)")
 for language in ["go", "rust"]:
-    check(Path(__file__).resolve().parents[1] / "bin" / ("spsql-" + language))
+    binary = Path(__file__).resolve().parents[1] / "bin" / ("spsql-" + language)
+    check(binary)
+    check_exit_status(binary)
+    check_streaming(binary)

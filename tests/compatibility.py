@@ -290,7 +290,14 @@ TABLE pending;""", "-qAt")
                 with self.subTest(binary=binary.name, setting=setting):
                     result = invoke(binary, ["-qAt"], f"BEGIN;\nSET {setting};\nSELECT 17;\nROLLBACK;")
                     self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("requires UTF8", result.stderr)
+                    # PostgreSQL 19 rejects this SET itself, leaving the
+                    # transaction failed. Older versions let the client detect it.
+                    if setting == "standard_conforming_strings=off" and (
+                        "non-standard string literals are not supported" in result.stderr
+                    ):
+                        self.assertIn("Refused. Use ROLLBACK", result.stderr)
+                    else:
+                        self.assertIn("requires UTF8", result.stderr)
                     self.assertEqual(result.stdout, "")
 
     def test_statement_timeout(self):

@@ -78,6 +78,10 @@ tar -xzf spsql-rust-linux-amd64.tar.gz
 
 Run `make go` with Go 1.25 or newer, or `make rust` with stable Rust 1.98 or newer, Cargo and a C compiler for ring. Run `make` to build both in bin/.
 
-Run `make test` as a regular user with Python 3, initdb, pg_ctl, createdb and psql on `PATH`. It starts a temporary PostgreSQL cluster on a private Unix socket, runs the same checks against both clients and shuts the cluster down. A separate psql connection checks which rows were committed. The suite also compares query results with psql inside an open transaction and checks that rows arrive before the query completes.
+Run `make test` as a regular user with Python 3, `openssl`, `initdb`, `pg_ctl`, `createdb` and `psql` on `PATH`. The suite creates a temporary cluster with a private Unix socket. It also opens a random port on IPv4 loopback for TLS and SCRAM tests using a temporary certificate and password. It shuts down the cluster and removes its files on exit.
+
+The same suite runs against both clients. It checks which rows survive a lost connection, including when PostgreSQL commits but the reply never reaches the client. It exercises `Ctrl+C` in a pseudo-terminal and checks that each client streams two million rows with peak resident memory below 128 MiB.
+
+The SQL comparison with `psql` includes 128 generated cases per run. Use `SPSQL_FUZZ_SEED=123 make test` to try a different reproducible set.
 
 GitHub Actions runs both clients against the latest patch release of every [supported PostgreSQL major version](https://www.postgresql.org/support/versioning/) on each platform. CI checks the running server version before testing. Run `bash tests/supported.sh` with `curl` and `jq` to see the current list.

@@ -17,7 +17,6 @@ fn read(editor: &mut DefaultEditor, prompt: &str) -> Result<Option<String>, Read
                 }
                 Ok(Some(line))
             }
-            Err(ReadlineError::Interrupted) => Ok(Some("\\r".into())),
             Err(ReadlineError::Eof) => Ok(None),
             Err(e) => Err(e),
         };
@@ -63,9 +62,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             "... ".into()
         };
-        let line = match read(&mut editor, &prompt)? {
-            Some(l) => l,
-            None => break,
+        let line = match read(&mut editor, &prompt) {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(ReadlineError::Interrupted) => {
+                pending.clear();
+                scanner = Scanner::default();
+                continue;
+            }
+            Err(err) => return Err(err.into()),
         };
         if !scanner.open() {
             match line.trim() {
@@ -112,7 +117,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let mut bytes = [0u8; 4];
                 File::open("/dev/urandom")?.read_exact(&mut bytes)?;
                 let code = format!("{:08x}", u32::from_be_bytes(bytes));
-                let answer = read(&mut editor, &format!("Type {} to commit: ", code))?;
+                let answer = match read(&mut editor, &format!("Type {} to commit: ", code)) {
+                    Err(ReadlineError::Interrupted) => None,
+                    other => other?,
+                };
                 if answer.as_deref().map(str::trim) == Some(&code) {
                     db.execute("COMMIT")?
                 } else {

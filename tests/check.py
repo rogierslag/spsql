@@ -72,6 +72,16 @@ def check(binary):
         assert query("SELECT id FROM users") == "1"
         assert query("SELECT count(*) FROM checks") == "0"
 
+        # These commands require external providers. Check that the server,
+        # rather than the client guard, reports the missing dependency.
+        for statement in [
+            "SECURITY LABEL FOR missing_provider ON TABLE checks IS 'test';",
+            "IMPORT FOREIGN SCHEMA public FROM SERVER missing_server INTO public;",
+        ]:
+            send("BEGIN;")
+            send(statement, "FAILED", "missing_")
+            send("ROLLBACK;", "LOCKED")
+
         send("begin;")
         send("SHOW lock_timeout;", expected="5s")
         send("SHOW idle_in_transaction_session_timeout;", expected="5min")

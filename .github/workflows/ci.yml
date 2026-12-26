@@ -9,7 +9,22 @@ permissions:
   contents: read
 
 jobs:
+  versions:
+    runs-on: ubuntu-24.04
+    outputs:
+      releases: ${{ steps.postgres.outputs.releases }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: postgres
+        run: |
+          releases=$(bash tests/supported.sh)
+          echo "Supported PostgreSQL releases: $releases"
+          echo "releases=$releases" >> "$GITHUB_OUTPUT"
+
   test:
+    needs: versions
     name: Test both clients on ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
@@ -27,6 +42,7 @@ jobs:
             platform: darwin-arm64
             target: aarch64-apple-darwin
     env:
+      RELEASES: ${{ needs.versions.outputs.releases }}
       TARGET: ${{ matrix.target }}
       PLATFORM: ${{ matrix.platform }}
       CGO_ENABLED: '0'
@@ -42,13 +58,21 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y musl-tools postgresql-16
-          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+          sudo apt-get install -y musl-tools postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          packages=()
+          for release in $RELEASES; do
+            packages+=("postgresql-${release%.*}")
+          done
+          sudo apt-get install -y "${packages[@]}"
       - name: Install PostgreSQL on macOS
         if: runner.os == 'macOS'
         run: |
-          brew install postgresql@16
-          echo "$(brew --prefix postgresql@16)/bin" >> "$GITHUB_PATH"
+          packages=()
+          for release in $RELEASES; do
+            packages+=("postgresql@${release%.*}")
+          done
+          brew install "${packages[@]}"
       - name: Set up Rust
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy --target "$TARGET"
@@ -87,7 +111,25 @@ jobs:
             fi
           done
       - name: Test distribution binaries against PostgreSQL
-        run: bash tests/test.sh
+        run: |
+          failed=0
+          for release in $RELEASES; do
+            major=${release%.*}
+            if [[ "$RUNNER_OS" == Linux ]]; then
+              bindir="/usr/lib/postgresql/$major/bin"
+            else
+              bindir="$(brew --prefix "postgresql@$major")/bin"
+            fi
+            echo "::group::PostgreSQL $release"
+            if PATH="$bindir:$PATH" bash tests/test.sh "$release"; then
+              echo "- PostgreSQL $release passed with Go and Rust" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::PostgreSQL $release failed"
+              failed=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "$failed"
       - name: Package executables with checksums
         run: |
           mkdir dist

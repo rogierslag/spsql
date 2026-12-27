@@ -7,7 +7,7 @@ toolchain go1.27.5
 require (
 	github.com/chzyer/readline v1.5.1
 	github.com/jackc/pgx/v5 v5.14.0
-	github.com/spf13/pflag v1.0.10
+	github.com/spf13/pflag v1.1.0
 )
 
 require (

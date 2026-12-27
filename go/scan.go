@@ -16,6 +16,10 @@ type scanner struct {
 
 func (s *scanner) open() bool { return s.quote != 0 || s.dollar != "" || s.depth > 0 }
 func (s *scanner) token(t string) {
+	// Unicode case folding can turn a non-keyword such as COMMıT into COMMIT.
+	if strings.IndexFunc(t, func(r rune) bool { return r >= 128 }) >= 0 {
+		t = "?"
+	}
 	if s.first == "" {
 		s.first = strings.ToUpper(t)
 	} else if s.second == "" {

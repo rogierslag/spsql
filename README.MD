@@ -4,10 +4,12 @@ Forget to run `BEGIN;` in psql and your next update can be committed immediately
 
 ## Try it
 
-Use a disposable database first. Set `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE` or pass a single connection URI. Keep credentials out of the URI and shell history. Go supports `.pgpass`. Rust reads `PGPASSWORD` and does not read `.pgpass`. For remote connections, configure certificate verification with `PGSSLMODE=verify-full` and the appropriate root certificate.
+Use a disposable database first. Use `-h` for the host, `-p` for the port, `-U` for the user and `-d` for the database. You can also pass the database and user as positional arguments. Explicit parameters in a connection string take precedence over command-line defaults. Omitted values fall back to `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE`. Both clients refuse to connect when `PGHOSTADDR` is set. Rust also rejects `PGSERVICE`. Use `PGHOST` or `-h` to specify the destination explicitly.
+
+Keep credentials out of the URI and shell history. Go supports `.pgpass`. Rust reads `PGPASSWORD` and does not read `.pgpass`. For remote connections, configure certificate verification with `PGSSLMODE=verify-full` and the appropriate root certificate.
 
 ```sh
-./bin/spsql-go postgresql://localhost/postgres
+./bin/spsql-go -h localhost -p 5432 -U operator -d postgres
 ./bin/spsql-rust postgresql://localhost/postgres
 ```
 
@@ -31,6 +33,10 @@ Only the middle SELECT runs. The rollback removes the table. Both clients show t
 | TX | Run one supported statement, ROLLBACK; or COMMIT; |
 | FAILED | Enter ROLLBACK; |
 
+Set `SPSQL_ENV=PRODUCTION` in the operator environment to label the prompt and commit review. The default is `UNLABELLED`. The label comes from the operator. Always check the displayed user, endpoint and database before committing.
+
+Before asking for confirmation, both clients print the last 20 successful PostgreSQL command tags to stderr. For example, `UPDATE 3` means the statement updated three rows. The review counts omitted statements and includes work later undone by savepoints. It shows execution history without copying SQL literals. It cannot tell you the net effect of triggers or functions.
+
 Enter the displayed random code to confirm a commit. Any other answer leaves the transaction open. Use the up arrow for session history, `\r` to clear unfinished input and `\q` to disconnect. PostgreSQL discards uncommitted changes when the connection closes. If the connection fails during COMMIT, verify the outcome separately before retrying.
 
 ## What the clients enforce
@@ -39,7 +45,7 @@ Both clients use a single connection and the extended query protocol, even for S
 
 Go uses pgx with `PgConn.TxStatus` and `ExecParams`. Rust uses `postgres-client` for connection setup, `rustls` for TLS and `postgres-protocol` to read rows and the transaction status from PostgreSQL's `ReadyForQuery` message.
 
-Each BEGIN sets local limits of 5 seconds for lock acquisition and 5 minutes idle in a transaction. The clients retain shorter server limits. Use `PGOPTIONS` for shorter values, for example `PGOPTIONS='-c lock_timeout=1s' ./bin/spsql-go`. These settings apply to the transaction and can be changed by SQL functions. The prompt shows the last server response. An idle disconnect may only become visible on the next query.
+Each BEGIN sets local limits of 5 seconds for lock acquisition, 60 seconds per statement and 5 minutes idle in a transaction. The clients retain shorter server limits. Use `PGOPTIONS` for shorter values, for example `PGOPTIONS='-c lock_timeout=1s' ./bin/spsql-go`. These settings apply to the transaction and can be changed by SQL functions. The prompt shows the last server response. An idle disconnect may only become visible on the next query.
 
 ## Input and output
 
@@ -56,11 +62,25 @@ WHERE id = 42;
 - Both clients stream tab-separated rows in PostgreSQL text format, escaping control characters. Memory use depends on the size of individual rows. A later error can invalidate results already displayed.
 - With piped or redirected input, the clients keep processing so you can roll back. They exit with status 1 if any statement failed, was refused, a commit was cancelled or input ended mid-statement. Interactive errors return you to the prompt.
 
+### Piped queries
+
+```sh
+printf 'BEGIN;\nSELECT current_database(), current_user;\nROLLBACK;\n' | ./bin/spsql-rust -qAt -F ','
+```
+
+With piped input, `-q` suppresses prompts and status output. Errors and commit challenges go to stderr. Use `-A` for unaligned output, `-t` to omit headers and row counts, and `-F` to choose a separator. Unaligned output uses `|` by default and represents NULL as an empty field. When redirected, unaligned output includes literal delimiters and newlines in values. It does not quote CSV fields.
+
+Ending a pipe with an open transaction returns status 1, even if every query succeeded. PostgreSQL discards uncommitted changes when the connection closes. End a read-only session with `ROLLBACK;`.
+
 ## Limits
 
 - `COPY`, psql scripts, shell escapes, two-phase commits and transaction aliases such as `END` remain disabled.
 - The transaction guard does not validate `WHERE` clauses or replace database privileges. Sequence increments and external effects from functions can survive rollback.
-- In Rust a supplied URI sets the connection destination. `PGSSLMODE` and `PGSSLROOTCERT` override its TLS settings. With no URI, use `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE`.
+- The supported options cover common invocations. See [issue #2](https://github.com/rogierslag/spsql/issues/2) for remaining compatibility work, including `-c`, `-f`, service files and psql metacommands.
+
+## Security checks
+
+Pull requests run dependency review, `govulncheck`, `cargo audit` and Gitleaks with redacted output. The last three also run daily and on pushes to `main`. Dependabot checks Go, Rust and GitHub Actions for updates weekly. GitHub also runs CodeQL, secret scanning and push protection.
 
 ## Download a build
 
@@ -76,12 +96,20 @@ tar -xzf spsql-rust-linux-amd64.tar.gz
 
 ## Build and test
 
-Run `make go` with Go 1.25 or newer, or `make rust` with stable Rust 1.98 or newer, Cargo and a C compiler for ring. Run `make` to build both in bin/.
+Run `make go` with Go 1.27.5 or newer, or `make rust` with stable Rust 1.98 or newer, Cargo and a C compiler for ring. Run `make` to build both in bin/.
 
 Run `make test` as a regular user with Python 3, `openssl`, `initdb`, `pg_ctl`, `createdb` and `psql` on `PATH`. The suite creates a temporary cluster with a private Unix socket. It also opens a random port on IPv4 loopback for TLS and SCRAM tests using a temporary certificate and password. It shuts down the cluster and removes its files on exit.
 
 The same suite runs against both clients. It checks which rows survive a lost connection, including when PostgreSQL commits but the reply never reaches the client. It exercises `Ctrl+C` in a pseudo-terminal and checks that each client streams two million rows with peak resident memory below 128 MiB.
 
-The SQL comparison with `psql` includes 128 generated cases per run. Use `SPSQL_FUZZ_SEED=123 make test` to try a different reproducible set.
+The CLI suite compares the database and user reported by the server, checks complete output for piped queries and tests transaction refusals. The SQL comparison with `psql` adds 128 generated cases per run. CI uses the GitHub Actions run ID as the seed. To reproduce a run, use `SPSQL_FUZZ_SEED=123 make test` with the seed from its log and the same Python version.
+
+To repeat the full suite with 25 different seeds, run
+
+```sh
+make && for seed in $(seq 42731 42755); do
+  SPSQL_FUZZ_SEED=$seed bash tests/test.sh || break
+done
+```
 
 GitHub Actions runs both clients against the latest patch release of every [supported PostgreSQL major version](https://www.postgresql.org/support/versioning/) on each platform. CI checks the running server version before testing. Run `bash tests/supported.sh` with `curl` and `jq` to see the current list.

@@ -3,6 +3,7 @@ import os
 import re
 import select
 import socket
+import struct
 import subprocess as sp
 import tempfile
 import time
@@ -180,7 +181,14 @@ def lost_commit_reply(binary):
                 worker.result()
                 assert p.returncode != 0 and b"verify any pending commit" in out.lower(), out
                 assert b"COMMIT" not in out and b"[LOCKED]" not in out, out
-                assert not select.select([listener], [], [], 0)[0], "client reconnected"
+                # pgx may send a CancelRequest on a separate socket during
+                # asynchronous cleanup. A new startup message is a reconnect.
+                while select.select([listener], [], [], 0)[0]:
+                    with listener.accept()[0] as extra:
+                        header = extra.recv(8, socket.MSG_WAITALL)
+                        assert len(header) == 8, "incomplete connection header"
+                        length, code = struct.unpack("!II", header)
+                        assert code == 80877102 and length >= 16, "client reconnected"
     assert query("SELECT i FROM checks") == "9"
     query("TRUNCATE checks")
 

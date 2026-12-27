@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/chzyer/readline"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/spf13/pflag"
 )
 
 const transactionLimits = `SELECT pg_catalog.set_config(name,
@@ -22,6 +22,7 @@ const transactionLimits = `SELECT pg_catalog.set_config(name,
        name
 FROM pg_catalog.pg_settings
 JOIN (VALUES ('lock_timeout', 5000),
+             ('statement_timeout', 60000),
              ('idle_in_transaction_session_timeout', 300000)) AS limits(name, cap_ms)
 USING (name)`
 
@@ -33,15 +34,15 @@ func main() {
 }
 
 func run() error {
-	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Usage: spsql-go [postgresql://user@host/database] (or use PG* variables)")
+	var output outputOptions
+	dsn, err := output.connectionArgs(os.Args[1:])
+	if errors.Is(err, pflag.ErrHelp) {
+		return nil
 	}
-	flag.Parse()
-	if flag.NArg() > 1 {
-		flag.Usage()
-		return errors.New("expected one connection string")
+	if err != nil {
+		return err
 	}
-	cfg, err := pgconn.ParseConfig(flag.Arg(0))
+	cfg, err := pgconn.ParseConfig(dsn)
 	if err != nil {
 		return errors.New("invalid connection settings")
 	}
@@ -54,6 +55,7 @@ func run() error {
 	defer db.Close(ctx)
 	var read func(string) (string, error)
 	interactive := readline.IsTerminal(int(os.Stdin.Fd()))
+	output.raw = output.unaligned && !readline.IsTerminal(int(os.Stdout.Fd()))
 	if interactive {
 		terminal, err := readline.NewEx(&readline.Config{DisableAutoSaveHistory: true, HistoryLimit: 100})
 		if err != nil {
@@ -71,7 +73,11 @@ func run() error {
 	} else {
 		reader := bufio.NewReader(os.Stdin)
 		read = func(prompt string) (string, error) {
-			fmt.Print(prompt)
+			if !output.quiet {
+				fmt.Print(prompt)
+			} else if strings.HasPrefix(prompt, "Type ") {
+				fmt.Fprint(os.Stderr, prompt)
+			}
 			line, e := reader.ReadString('\n')
 			if e == io.EOF && line != "" {
 				e = nil
@@ -79,26 +85,47 @@ func run() error {
 			return line, e
 		}
 	}
-	label := fmt.Sprintf("%s@%s/%s", cfg.User, db.Conn().RemoteAddr(), cfg.Database)
-	fmt.Println("Use BEGIN; to start, end SQL statements with ; and quit with \\q.")
+	environment := os.Getenv("SPSQL_ENV")
+	if environment == "" {
+		environment = "UNLABELLED"
+	}
+	label := safe(fmt.Sprintf("[%s] %s@%s/%s", environment, cfg.User, db.Conn().RemoteAddr(), cfg.Database))
+	if !output.quiet {
+		fmt.Println("Use BEGIN; to start, end SQL statements with ; and quit with \\q.")
+	}
 	var pending strings.Builder
 	var scan scanner
 	failed := false
 	finish := func() error {
+		if !interactive && db.TxStatus() != 'I' {
+			return errors.New("uncommitted transaction at end of input, disconnecting")
+		}
 		if !interactive && (failed || scan.first != "" || scan.open()) {
 			return errors.New("input failed or incomplete")
 		}
 		return nil
 	}
+	var tags []string
+	var omitted int
 	exec := func(sql string) error {
-		err := execute(db, sql)
+		var tag string
+		err := execute(db, sql, output, &tag)
+		if db.TxStatus() == 'I' {
+			tags, omitted = nil, 0
+		} else if err == nil && sql != "BEGIN" && sql != transactionLimits {
+			if len(tags) == 20 {
+				tags = tags[1:]
+				omitted++
+			}
+			tags = append(tags, safe(tag))
+		}
 		if err != nil {
 			var pgErr *pgconn.PgError
 			if db.IsClosed() || !errors.As(err, &pgErr) {
 				return fmt.Errorf("session stopped, verify any pending commit: %w", err)
 			}
 			failed = true
-			fmt.Println(safe(err.Error()))
+			fmt.Fprintln(os.Stderr, safe(err.Error()))
 		}
 		return nil
 	}
@@ -110,7 +137,7 @@ func run() error {
 		if db.IsClosed() || state == "" {
 			return errors.New("connection unavailable")
 		}
-		prompt := fmt.Sprintf("%s [%s]> ", safe(label), state)
+		prompt := fmt.Sprintf("%s [%s]> ", label, state)
 		if pending.Len() != 0 {
 			prompt = "... "
 		}
@@ -155,7 +182,7 @@ func run() error {
 		case state == "LOCKED":
 			if command != "BEGIN" {
 				failed = true
-				fmt.Println("Refused. Use BEGIN; first.")
+				fmt.Fprintln(os.Stderr, "Refused. Use BEGIN; first.")
 				continue
 			}
 			sql = "BEGIN"
@@ -163,9 +190,21 @@ func run() error {
 			sql = "ROLLBACK"
 		case state == "FAILED":
 			failed = true
-			fmt.Println("Refused. Use ROLLBACK; first.")
+			fmt.Fprintln(os.Stderr, "Refused. Use ROLLBACK; first.")
 			continue
 		case command == "COMMIT":
+			// Command tags contain counts without retaining SQL or literal values.
+			var review strings.Builder
+			fmt.Fprintf(&review, "Commit on %s\nExecuted statements (including any rolled back to savepoints)\n", label)
+			if omitted > 0 {
+				fmt.Fprintf(&review, "  %d earlier statements omitted\n", omitted)
+			}
+			for _, tag := range tags {
+				fmt.Fprintf(&review, "  %s\n", tag)
+			}
+			if _, err := fmt.Fprint(os.Stderr, review.String()); err != nil {
+				return err
+			}
 			var token [4]byte
 			if _, err := rand.Read(token[:]); err != nil {
 				return err
@@ -174,14 +213,14 @@ func run() error {
 			answer, e := read("Type " + code + " to commit: ")
 			if e != nil || strings.TrimSpace(answer) != code {
 				failed = true
-				fmt.Println("Commit cancelled.")
+				fmt.Fprintln(os.Stderr, "Commit cancelled.")
 				continue
 			}
 			sql = "COMMIT"
 		default:
 			if !current.allowed() {
 				failed = true
-				fmt.Println("Refused. Unsupported statement.")
+				fmt.Fprintln(os.Stderr, "Refused. Unsupported statement.")
 				continue
 			}
 		}
@@ -201,29 +240,41 @@ func safe(s string) string {
 	return q[1 : len(q)-1]
 }
 
-func execute(db *pgconn.PgConn, sql string) error {
-	ctx := context.Background()
+func execute(db *pgconn.PgConn, sql string, output outputOptions, commandTag *string) error {
 	// ExecParams enforces a single statement even with zero parameters.
-	result := db.ExecParams(ctx, sql, nil, nil, nil, nil)
+	result := db.ExecParams(context.Background(), sql, nil, nil, nil, nil)
+	hidden := sql == transactionLimits && output.quiet
 	out := bufio.NewWriter(os.Stdout)
-	for i, f := range result.FieldDescriptions() {
+	field := func(i int, text string) {
 		if i > 0 {
-			out.WriteByte('\t')
+			out.WriteString(output.separator)
 		}
-		out.WriteString(safe(f.Name))
+		if !output.raw {
+			text = safe(text)
+		}
+		out.WriteString(text)
 	}
-	if len(result.FieldDescriptions()) > 0 {
+	fields := result.FieldDescriptions()
+	if !hidden && !output.tuples && len(fields) > 0 {
+		for i, f := range fields {
+			field(i, f.Name)
+		}
 		out.WriteByte('\n')
 	}
+	var rows int
 	for result.NextRow() {
+		if hidden {
+			continue
+		}
+		rows++
+		if output.unaligned && len(fields) == 0 {
+			continue
+		}
 		for i, cell := range result.Values() {
-			if i > 0 {
-				out.WriteByte('\t')
-			}
-			if cell == nil {
-				out.WriteString("<NULL>")
+			if cell == nil && !output.unaligned {
+				field(i, "<NULL>")
 			} else {
-				out.WriteString(safe(string(cell)))
+				field(i, string(cell))
 			}
 		}
 		if err := out.WriteByte('\n'); err != nil {
@@ -231,11 +282,27 @@ func execute(db *pgconn.PgConn, sql string) error {
 		}
 	}
 	tag, err := result.Close()
+	*commandTag = tag.String()
 	if flushErr := out.Flush(); flushErr != nil {
 		return flushErr
 	}
-	if err == nil {
+	if err != nil {
+		return err
+	}
+	// A SELECT can return rows without columns.
+	if !hidden && output.unaligned && (len(fields) > 0 || tag.Select()) {
+		if !output.tuples {
+			if len(fields) == 0 {
+				fmt.Println()
+			}
+			suffix := "s"
+			if rows == 1 {
+				suffix = ""
+			}
+			fmt.Printf("(%d row%s)\n", rows, suffix)
+		}
+	} else if !output.quiet {
 		fmt.Println(tag.String())
 	}
-	return err
+	return nil
 }

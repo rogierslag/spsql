@@ -88,7 +88,7 @@ def check(binary):
         send("SELECT 'a;b', NULL;", expected="<NULL>")
         send("SELECT 1\n + 2 AS three;", expected="three")
         send(insert, expected="INSERT 0 1")
-        for sql in ["END;", "COMMIT AND CHAIN;", "PREPARE TRANSACTION 'x';", "BEGIN;"]:
+        for sql in ["END;", "COMMIT;;", "COMMIT $unfinished;", "COMMIT AND CHAIN;", "PREPARE TRANSACTION 'x';", "BEGIN;"]:
             send(sql, expected="Refused")
         send("ROLLBACK;", "LOCKED")
         assert query("SELECT count(*) FROM checks") == "0"
@@ -101,6 +101,17 @@ def check(binary):
         send("SELECT 1/0;", "FAILED")
         send("SELECT 1;", "FAILED", "Refused")
         send("ROLLBACK;", "LOCKED")
+        send("BEGIN;")
+        # A deferred constraint can fail after the operator confirms COMMIT.
+        send("CREATE TEMP TABLE pending(i int UNIQUE DEFERRABLE INITIALLY DEFERRED);")
+        send("INSERT INTO pending VALUES (1), (1);")
+        send(insert)
+        p.stdin.write(b"COMMIT;\n")
+        p.stdin.flush()
+        code = re.search(r"Type ([a-f0-9]{8}) to commit", read_until(p, b"to commit: "))[1]
+        send(code, "LOCKED", "duplicate key")
+        send(insert, "LOCKED", "Refused")
+        assert query("TABLE checks") == ""
         send("BEGIN;")
         send(insert)
         send("COMMIT;\nno", expected="cancelled")
@@ -135,7 +146,7 @@ def check_exit_status(binary):
         result = sp.run([binary], input=sql, text=True, capture_output=True, timeout=10)
         assert result.returncode == status, (binary, sql, result)
         if "challenge" in sql:
-            assert "Commit cancelled." in result.stdout, result
+            assert "Commit cancelled." in result.stderr, result
 
 
 def check_streaming(binary):

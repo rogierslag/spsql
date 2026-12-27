@@ -179,7 +179,7 @@ impl Wire {
         self.socket.flush()?;
         let mut out = io::BufWriter::new(io::stdout().lock());
         let mut tag = None;
-        let hidden = format.quiet && sql == crate::TRANSACTION_LIMITS;
+        let hidden = format.hide_limits && sql == crate::TRANSACTION_LIMITS;
         let mut rows = 0;
         let mut has_fields = false;
         let field_text = |out: &mut dyn Write, text: &str| -> io::Result<()> {
@@ -244,7 +244,7 @@ impl Wire {
                         if !format.tuples {
                             writeln!(out, "({rows} row{})", if rows == 1 { "" } else { "s" })?
                         }
-                    } else if !format.quiet {
+                    } else if !hidden && !format.quiet {
                         writeln!(out, "{}", done.tag()?)?
                     }
                 }

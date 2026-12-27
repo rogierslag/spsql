@@ -49,7 +49,7 @@ Each BEGIN sets local limits of 5 seconds for lock acquisition, 60 seconds per s
 
 ## Input and output
 
-End each statement with a semicolon. Both clients recognise line comments, nested block comments, quoted identifiers, strings, escape strings and dollar-quoted bodies. For example, the semicolon in this comment is part of the comment. The client waits for the `WHERE` clause before sending the delete.
+When typing or piping SQL, end each statement with a semicolon. Both clients recognise line comments, nested block comments, quoted identifiers, strings, escape strings and dollar-quoted bodies. For example, the semicolon in this comment is part of the comment. The client waits for the `WHERE` clause before sending the delete.
 
 ```sql
 DELETE FROM demo -- remove one record;
@@ -61,6 +61,18 @@ WHERE id = 42;
 - The scanner requires `client_encoding=UTF8` and `standard_conforming_strings=on`. Changing either to an unsupported value closes the session. Use dollar quotes around procedural bodies containing semicolons.
 - Both clients stream tab-separated rows in PostgreSQL text format, escaping control characters. Memory use depends on the size of individual rows. A later error can invalidate results already displayed.
 - With piped or redirected input, the clients keep processing so you can roll back. They exit with status 1 if any statement failed, was refused, a commit was cancelled or input ended mid-statement. Interactive errors return you to the prompt.
+
+### Run a query with `-c`
+
+A single `psql -c 'SELECT current_user'` works without an explicit transaction. With either spsql client, pass `BEGIN`, the query and `ROLLBACK` separately.
+
+```sh
+./bin/spsql-go -qAt -c BEGIN -c 'SELECT current_user' -c ROLLBACK
+```
+
+Each `-c` or `--command` takes one SQL statement. The final semicolon is optional. Both clients run the arguments in order on one connection. Putting `BEGIN; SELECT current_user; ROLLBACK;` in a single argument fails.
+
+Use `-c COMMIT` to keep changes. The client reads only the confirmation code from stdin. A wrong code or EOF cancels the commit. Later arguments can still roll back the transaction. Both clients exit with status 1 if a command failed, was refused or a commit was cancelled, even if a later rollback succeeds. Leaving a transaction open also gives exit status 1.
 
 ### Piped queries
 
@@ -76,7 +88,7 @@ Ending a pipe with an open transaction returns status 1, even if every query suc
 
 - `COPY`, psql scripts, shell escapes, two-phase commits and transaction aliases such as `END` remain disabled.
 - The transaction guard does not validate `WHERE` clauses or replace database privileges. Sequence increments and external effects from functions can survive rollback.
-- The supported options cover common invocations. See [issue #2](https://github.com/rogierslag/spsql/issues/2) for remaining compatibility work, including `-c`, `-f`, service files and psql metacommands.
+- The supported options cover common invocations. See [issue #2](https://github.com/rogierslag/spsql/issues/2) for remaining compatibility work, including `-f`, service files and psql metacommands.
 
 ## Security checks
 

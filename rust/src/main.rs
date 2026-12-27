@@ -47,54 +47,72 @@ fn main() {
     }
 }
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let Some((config, output)) = options::parse()? else {
+    let Some(options::Invocation {
+        config,
+        output,
+        commands,
+    }) = options::parse()?
+    else {
         return Ok(());
     };
     let mut editor = DefaultEditor::new()?;
     let quiet = output.quiet;
     let mut db = db::Connection::open(config, output)?;
-    if !quiet {
+    let command_mode = !commands.is_empty();
+    let mut commands = commands.into_iter();
+    let interactive = !command_mode && io::stdin().is_terminal();
+    if !quiet && !command_mode {
         println!("Use BEGIN; to start, end SQL statements with ; and quit with \\q.");
     }
     let mut scanner = Scanner::default();
     let mut pending = String::new();
     loop {
         let state = db.state();
-        let prompt = if quiet && !io::stdin().is_terminal() {
-            String::new()
-        } else if pending.is_empty() {
-            format!("{} [{}]> ", db.label, state)
+        let line = if command_mode {
+            let Some(sql) = commands.next() else { break };
+            sql
         } else {
-            "... ".into()
-        };
-        let line = match read(&mut editor, &prompt) {
-            Ok(Some(line)) => line,
-            Ok(None) => break,
-            Err(ReadlineError::Interrupted) => {
-                pending.clear();
-                scanner = Scanner::default();
-                continue;
-            }
-            Err(err) => return Err(err.into()),
-        };
-        if !scanner.open() {
-            match line.trim() {
-                "\\q" => break,
-                "\\r" => {
+            let prompt = if quiet && !io::stdin().is_terminal() {
+                String::new()
+            } else if pending.is_empty() {
+                format!("{} [{}]> ", db.label, state)
+            } else {
+                "... ".into()
+            };
+            let line = match read(&mut editor, &prompt) {
+                Ok(Some(line)) => line,
+                Ok(None) => break,
+                Err(ReadlineError::Interrupted) => {
                     pending.clear();
                     scanner = Scanner::default();
                     continue;
                 }
-                _ => (),
+                Err(err) => return Err(err.into()),
+            };
+            if !scanner.open() {
+                match line.trim() {
+                    "\\q" => break,
+                    "\\r" => {
+                        pending.clear();
+                        scanner = Scanner::default();
+                        continue;
+                    }
+                    _ => (),
+                }
             }
-        }
+            line
+        };
         if line.contains('\0') {
             return Err("invalid SQL input".into());
         }
         let start = pending.len();
         pending.push_str(&line);
         pending.push('\n');
-        if !scanner.feed(&pending[start..]) {
+        let complete = scanner.feed(&pending[start..]);
+        if command_mode && (scanner.open() || scanner.empty()) {
+            return Err("empty or incomplete SQL command".into());
+        }
+        if !command_mode && !complete {
             if scanner.empty() {
                 pending.clear()
             }
@@ -141,10 +159,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    if !io::stdin().is_terminal() && db.state() != "LOCKED" {
+    if !interactive && db.state() != "LOCKED" {
         return Err("uncommitted transaction at end of input, disconnecting".into());
     }
-    if !io::stdin().is_terminal() && (db.failed || !scanner.empty()) {
+    if !interactive && (db.failed || !scanner.empty()) {
         return Err("input failed or incomplete".into());
     }
     Ok(())

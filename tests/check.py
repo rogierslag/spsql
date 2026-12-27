@@ -219,8 +219,8 @@ def check_streaming(binary):
 def check_password_failure(binary):
     root = Path(os.environ["PGHOST"])
     password = (root / "password").read_text().strip()
-    path = root / "first-match"
-    path.write_text(f"*:*:*:*:wrong\n*:*:*:*:{password}\n")
+    # The first match for spsql_test is wrong. The next match would work.
+    path = root / "custom passfile"
     env = dict(os.environ, PGHOST="localhost", PGSSLMODE="verify-full",
                PGSSLROOTCERT=str(root / "ca.crt"), PGPASSFILE=str(path))
     for client in ["psql", binary]:

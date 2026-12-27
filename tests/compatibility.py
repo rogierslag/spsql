@@ -2,6 +2,7 @@
 import os
 import subprocess as sp
 import unittest
+import unittest.mock
 from pathlib import Path
 from urllib.parse import quote
 
@@ -146,6 +147,50 @@ class Compatibility(unittest.TestCase):
                     self.assertEqual(result.returncode, 1)
                     self.assertIn("Refused", result.stderr)
                     self.assertEqual(result.stdout, "77\n")
+
+    def test_password_file(self):
+        password = (root / "password").read_text().strip()
+        settings = dict(PGHOST="localhost", PGSSLMODE="verify-full",
+                        PGSSLROOTCERT=str(root / "ca.crt"))
+        default = root / ".pgpass"
+        custom = root / "custom passfile"
+        for path in [default, custom]:
+            self.addCleanup(path.unlink, missing_ok=True)
+        default.write_text(f"localhost:{port}:spsql_test:{user}:{password}\n")
+        # libpq can resolve the home directory via the OS account database.
+        # Always give psql the disposable file explicitly.
+        reference = invoke("psql", ["-XwAt"], PGPASSFILE=str(default), **settings)
+        self.assertEqual(reference.returncode, 0, reference.stderr)
+        with unittest.mock.patch.dict(os.environ):
+            del os.environ["PGPASSFILE"]
+            for binary in clients:
+                result = invoke(binary, ["-qAt"], **settings)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"identity=spsql_test/{user}", result.stdout.splitlines())
+        custom.write_text(f"# comment\nmalformed\nother:*:*:*:wrong\n"
+                          f"*:1:*:*:wrong\n*:*:other:*:wrong\n*:*:*:other:wrong\n"
+                          f"localhost:*:space db:{user}:{password}\n*:*:*:*:wrong\n")
+        settings["PGPASSFILE"] = str(custom)
+        self.destination("dbname='space db'", **settings)
+        self.destination(PGPASSWORD=password, **settings)
+        settings["PGPASSFILE"] = str(default)
+        keyword = f"passfile='{custom}' dbname='space db'"
+        uri_arg = f"postgresql:///space%20db?passfile={quote(str(custom), safe='')}"
+        self.destination(keyword, **settings)
+        self.destination(uri_arg, **settings)
+        # A usable fallback must not rescue a missing or insecure file.
+        default.write_text(f"*:*:*:*:{password}\n")
+        custom.chmod(0o644)
+        for arg, env_file in [(keyword, default), (uri_arg, default),
+                              (f"passfile='{root}/missing'", default), ("space db", custom)]:
+            settings["PGPASSFILE"] = str(env_file)
+            for binary in ["psql", *clients]:
+                with self.subTest(binary=str(binary), arg=arg):
+                    args = ["-Xw"] if binary == "psql" else []
+                    result = invoke(binary, [*args, arg], **settings)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertNotIn("identity=", result.stdout)
+                    self.assertTrue(password not in result.stdout + result.stderr)
 
     def test_explicit_tls(self):
         # Even if the environment asks to disable TLS, the DSN must win.

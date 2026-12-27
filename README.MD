@@ -6,7 +6,7 @@ Forget to run `BEGIN;` in psql and your next update can be committed immediately
 
 Use a disposable database first. Use `-h` for the host, `-p` for the port, `-U` for the user and `-d` for the database. You can also pass the database and user as positional arguments. Explicit parameters in a connection string take precedence over command-line defaults. Omitted values fall back to `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE`. Both clients refuse to connect when `PGHOSTADDR` is set. Rust also rejects `PGSERVICE`. Use `PGHOST` or `-h` to specify the destination explicitly.
 
-Keep credentials out of the URI and shell history. Go supports `.pgpass`. Rust reads `PGPASSWORD` and does not read `.pgpass`. For remote connections, configure certificate verification with `PGSSLMODE=verify-full` and the appropriate root certificate.
+Keep credentials out of the URI and shell history. Both clients can use your existing [password file](#password-files). For remote connections, configure certificate verification with `PGSSLMODE=verify-full` and the appropriate root certificate.
 
 ```sh
 ./bin/spsql-go -h localhost -p 5432 -U operator -d postgres
@@ -38,6 +38,20 @@ Set `SPSQL_ENV=PRODUCTION` in the operator environment to label the prompt and c
 Before asking for confirmation, both clients print the last 20 successful PostgreSQL command tags to stderr. For example, `UPDATE 3` means the statement updated three rows. The review counts omitted statements and includes work later undone by savepoints. It shows execution history without copying SQL literals. It cannot tell you the net effect of triggers or functions.
 
 Enter the displayed random code to confirm a commit. Any other answer leaves the transaction open. Use the up arrow for session history, `\r` to clear unfinished input and `\q` to disconnect. PostgreSQL discards uncommitted changes when the connection closes. If the connection fails during COMMIT, verify the outcome separately before retrying.
+
+## Password files
+
+Both clients look for a password in the connection string first, then in `PGPASSWORD`. If neither supplies a password, they use `~/.pgpass` by default. Run `chmod 0600 ~/.pgpass` to keep it private. Both clients ignore files that grant any permissions to the group or other users.
+
+To select a different file, use `PGPASSFILE` or specify `passfile` in the connection string. These examples work with either binary.
+
+```sh
+PGPASSFILE=/private/db/pgpass ./bin/spsql-go -h localhost -U operator -d postgres
+./bin/spsql-rust -d 'host=localhost user=operator dbname=postgres passfile=/private/db/pgpass'
+./bin/spsql-go 'postgresql://operator@localhost/postgres?passfile=/private/db/pgpass'
+```
+
+An explicit `passfile` takes precedence over `PGPASSFILE`. If the selected file is missing or too permissive, neither client tries another file. Within the file, the first entry matching the host, port, database and user wins. Put specific entries before wildcard entries. If PostgreSQL rejects that password, the session ends without running your SQL.
 
 ## What the clients enforce
 
@@ -114,7 +128,9 @@ Run `make test` as a regular user with Python 3, `openssl`, `initdb`, `pg_ctl`, 
 
 The same suite runs against both clients. It checks which rows survive a lost connection, including when PostgreSQL commits but the reply never reaches the client. It exercises `Ctrl+C` in a pseudo-terminal and checks that each client streams two million rows with peak resident memory below 128 MiB.
 
-The CLI suite compares the database and user reported by the server, checks complete output for piped queries and tests transaction refusals. The SQL comparison with `psql` adds 128 generated cases per run. CI uses the GitHub Actions run ID as the seed. To reproduce a run, use `SPSQL_FUZZ_SEED=123 make test` with the seed from its log and the same Python version.
+The CLI suite compares the database and user reported by the server, checks complete output for piped queries and tests transaction refusals. It compares password file selection and permissions with `psql` using temporary files. After a failed login, a separate connection checks that the attempted insert left the table empty.
+
+The SQL comparison with `psql` adds 128 generated cases per run. CI uses the GitHub Actions run ID as the seed. To reproduce a run, use `SPSQL_FUZZ_SEED=123 make test` with the seed from its log and the same Python version.
 
 To repeat the full suite with 25 different seeds, run
 

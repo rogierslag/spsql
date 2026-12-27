@@ -1,4 +1,5 @@
 mod options;
+mod pgpass;
 mod scan;
 mod wire;
 use scan::Scanner;

@@ -8,15 +8,28 @@ use std::{
 
 pub struct Output {
     pub quiet: bool,
+    pub hide_limits: bool,
     pub tuples: bool,
     pub unaligned: bool,
     pub raw: bool,
     pub separator: String,
 }
 
-pub fn parse() -> Result<Option<(Config, Output)>, String> {
+pub struct Invocation {
+    pub config: Config,
+    pub output: Output,
+    pub commands: Vec<String>,
+}
+
+pub fn parse() -> Result<Option<Invocation>, String> {
     let mut flags = Options::new();
     flags
+        .optmulti(
+            "c",
+            "command",
+            "execute one SQL statement (repeatable)",
+            "SQL",
+        )
         .optmulti("h", "host", "host or socket directory", "HOST")
         .optmulti("p", "port", "server port", "PORT")
         .optmulti("U", "username", "database user", "USER")
@@ -95,8 +108,11 @@ pub fn parse() -> Result<Option<(Config, Output)>, String> {
         cfg = cfg.options(v)
     }
     let unaligned = m.opt_present("no-align");
+    let commands = m.opt_strs("command");
+    let quiet = m.opt_present("quiet");
     let output = Output {
-        quiet: m.opt_present("quiet"),
+        quiet,
+        hide_limits: quiet || !commands.is_empty(),
         tuples: m.opt_present("tuples-only"),
         unaligned,
         raw: unaligned && !io::stdout().is_terminal(),
@@ -105,7 +121,11 @@ pub fn parse() -> Result<Option<(Config, Output)>, String> {
             .pop()
             .unwrap_or_else(|| if unaligned { "|" } else { "\t" }.into()),
     };
-    Ok(Some((cfg, output)))
+    Ok(Some(Invocation {
+        config: cfg,
+        output,
+        commands,
+    }))
 }
 
 // Config::parse fills omitted fields with driver defaults, so merge before

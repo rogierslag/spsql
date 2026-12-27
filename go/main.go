@@ -35,7 +35,8 @@ func main() {
 
 func run() error {
 	var output outputOptions
-	dsn, err := output.connectionArgs(os.Args[1:])
+	var commands []string
+	dsn, err := output.connectionArgs(os.Args[1:], &commands)
 	if errors.Is(err, pflag.ErrHelp) {
 		return nil
 	}
@@ -54,9 +55,12 @@ func run() error {
 	}
 	defer db.Close(ctx)
 	var read func(string) (string, error)
-	interactive := readline.IsTerminal(int(os.Stdin.Fd()))
+	commandMode := len(commands) > 0
+	terminalInput := readline.IsTerminal(int(os.Stdin.Fd()))
+	interactive := terminalInput && !commandMode
+	output.hideLimits = commandMode || output.quiet
 	output.raw = output.unaligned && !readline.IsTerminal(int(os.Stdout.Fd()))
-	if interactive {
+	if terminalInput {
 		terminal, err := readline.NewEx(&readline.Config{DisableAutoSaveHistory: true, HistoryLimit: 100})
 		if err != nil {
 			return err
@@ -73,7 +77,7 @@ func run() error {
 	} else {
 		reader := bufio.NewReader(os.Stdin)
 		read = func(prompt string) (string, error) {
-			if !output.quiet {
+			if !output.quiet && !commandMode {
 				fmt.Print(prompt)
 			} else if strings.HasPrefix(prompt, "Type ") {
 				fmt.Fprint(os.Stderr, prompt)
@@ -90,7 +94,7 @@ func run() error {
 		environment = "UNLABELLED"
 	}
 	label := safe(fmt.Sprintf("[%s] %s@%s/%s", environment, cfg.User, db.Conn().RemoteAddr(), cfg.Database))
-	if !output.quiet {
+	if !output.quiet && !commandMode {
 		fmt.Println("Use BEGIN; to start, end SQL statements with ; and quit with \\q.")
 	}
 	var pending strings.Builder
@@ -137,37 +141,50 @@ func run() error {
 		if db.IsClosed() || state == "" {
 			return errors.New("connection unavailable")
 		}
-		prompt := fmt.Sprintf("%s [%s]> ", label, state)
-		if pending.Len() != 0 {
-			prompt = "... "
-		}
-		line, e := read(prompt)
-		if errors.Is(e, readline.ErrInterrupt) {
-			pending.Reset()
-			scan = scanner{}
-			continue
-		}
-		if e == io.EOF {
-			return finish()
-		}
-		if e != nil {
-			return e
-		}
-		s := strings.TrimSpace(line)
-		if !scan.open() && s == "\\q" {
-			return finish()
-		}
-		if !scan.open() && s == "\\r" {
-			pending.Reset()
-			scan = scanner{}
-			continue
+		var line string
+		if commandMode {
+			if len(commands) == 0 {
+				return finish()
+			}
+			line, commands = commands[0], commands[1:]
+		} else {
+			var e error
+			prompt := fmt.Sprintf("%s [%s]> ", label, state)
+			if pending.Len() != 0 {
+				prompt = "... "
+			}
+			line, e = read(prompt)
+			if errors.Is(e, readline.ErrInterrupt) {
+				pending.Reset()
+				scan = scanner{}
+				continue
+			}
+			if e == io.EOF {
+				return finish()
+			}
+			if e != nil {
+				return e
+			}
+			s := strings.TrimSpace(line)
+			if !scan.open() && s == "\\q" {
+				return finish()
+			}
+			if !scan.open() && s == "\\r" {
+				pending.Reset()
+				scan = scanner{}
+				continue
+			}
 		}
 		line = strings.TrimSuffix(line, "\n") + "\n"
 		if !utf8.ValidString(line) || strings.IndexByte(line, 0) >= 0 {
 			return errors.New("invalid SQL input")
 		}
 		pending.WriteString(line)
-		if !scan.feed(line) {
+		complete := scan.feed(line)
+		if commandMode && (scan.open() || scan.first == "") {
+			return errors.New("empty or incomplete SQL command")
+		}
+		if !commandMode && !complete {
 			if scan.first == "" && !scan.open() {
 				pending.Reset()
 			}
@@ -243,7 +260,7 @@ func safe(s string) string {
 func execute(db *pgconn.PgConn, sql string, output outputOptions, commandTag *string) error {
 	// ExecParams enforces a single statement even with zero parameters.
 	result := db.ExecParams(context.Background(), sql, nil, nil, nil, nil)
-	hidden := sql == transactionLimits && output.quiet
+	hidden := sql == transactionLimits && output.hideLimits
 	out := bufio.NewWriter(os.Stdout)
 	field := func(i int, text string) {
 		if i > 0 {
@@ -301,7 +318,7 @@ func execute(db *pgconn.PgConn, sql string, output outputOptions, commandTag *st
 			}
 			fmt.Printf("(%d row%s)\n", rows, suffix)
 		}
-	} else if !output.quiet {
+	} else if !hidden && !output.quiet {
 		fmt.Println(tag.String())
 	}
 	return nil

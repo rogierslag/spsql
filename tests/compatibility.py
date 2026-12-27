@@ -162,14 +162,28 @@ class Compatibility(unittest.TestCase):
                 self.assertNotIn("identity=", result.stdout)
                 self.assertRegex(result.stderr.lower(), "certificate|issuer|authority")
 
+    def test_commands(self):
+        for flags in ["-qAt", "-A"]:
+            args = [flags, "-cBEGIN", "--command", "SELECT 'a;b', 2; -- done",
+                    "--command=SELECT $$first;\nsecond$$", "-c", "ROLLBACK;"]
+            reference = invoke("psql", ["-X", *args])
+            self.assertEqual(reference.returncode, 0, reference.stderr)
+            for binary in clients:
+                with self.subTest(binary=binary.name, flags=flags):
+                    result = invoke(binary, args)
+                    self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                     (0, reference.stdout, reference.stderr))
+
     def test_unsupported_invocations(self):
         for binary in clients:
-            for args in [["-c", "DELETE FROM checks;"], ["-f", "/dev/null"], ["--single-transaction"]]:
+            for args in [["-c"], ["-f", "/dev/null"], ["--single-transaction"],
+                         ["-c", "BEGIN", "-c", "SELECT 123", "-f", "/dev/null"]]:
                 with self.subTest(binary=binary.name, args=args):
                     result = invoke(binary, args)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertNotIn("identity=", result.stdout)
                     self.assertNotIn("[LOCKED]", result.stdout)
+                    self.assertNotIn("123", result.stdout)
 
     def test_default_quotes(self):
         sql = """BEGIN;

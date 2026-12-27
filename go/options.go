@@ -13,16 +13,18 @@ import (
 type outputOptions struct {
 	quiet, tuples, unaligned, raw bool
 	separator                     string
+	hideLimits                    bool
 }
 
 // Set CLI defaults before pgx resolves the DSN. This keeps explicit DSN
 // settings ahead of flags and environment variables, including TLS settings.
-func (output *outputOptions) connectionArgs(args []string) (string, error) {
+func (output *outputOptions) connectionArgs(args []string, commands *[]string) (string, error) {
 	flags := pflag.NewFlagSet("spsql-go", pflag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Usage: spsql-go [-qAt] [-F SEP] [-h HOST] [-p PORT] [-U USER] [-d DBNAME] [DBNAME [USER]]")
+		fmt.Fprintln(os.Stderr, "Usage: spsql-go [-c SQL]... [-qAt] [-F SEP] [-h HOST] [-p PORT] [-U USER] [-d DBNAME] [DBNAME [USER]]")
 	}
+	flags.StringArrayVarP(commands, "command", "c", nil, "execute one SQL statement (repeatable)")
 	flags.StringP("host", "h", "", "host or socket directory")
 	flags.StringP("port", "p", "", "server port")
 	flags.StringP("username", "U", "", "database user")

@@ -65,6 +65,9 @@ def check(binary):
             finally:
                 if p.poll() is None:
                     p.kill()
+        result = sp.run([binary, "-q", "-c", "BEGIN"], stdin=slave,
+                        capture_output=True, timeout=5)
+        assert result.returncode == 1 and b"uncommitted" in result.stderr, result
     finally:
         os.close(slave)
         os.close(master)

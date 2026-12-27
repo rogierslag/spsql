@@ -134,6 +134,42 @@ def check(binary):
     print(binary.name, "passed")
 
 
+def check_commands(binary):
+    def run(*commands, answer=""):
+        args = [arg for sql in commands for arg in ("-c", sql)]
+        result = sp.run([binary, "-qAt", *args], input=answer, text=True,
+                        capture_output=True, timeout=5)
+        assert result.returncode == 1, result
+        assert query("TABLE checks") == ""
+        return result
+
+    delete = "DELETE FROM users;"
+    assert "Use BEGIN" in run(delete).stderr
+    assert "Use BEGIN" in run("BEGIN; " + delete).stderr
+    assert query("SELECT id FROM users") == "1"
+    insert = "INSERT INTO checks VALUES (73)"
+    assert "uncommitted" in run("BEGIN", insert).stderr
+    for sql in ["COMMIT AND CHAIN", "END", "COMMIT; SELECT 1"]:
+        assert "Refused" in run("BEGIN", insert, sql, "ROLLBACK").stderr
+    for answer in ["", "no\n"]:
+        result = run("BEGIN", insert, "COMMIT", "ROLLBACK", answer=answer)
+        assert "Commit cancelled" in result.stderr and "INSERT 0 1" in result.stderr
+    for sql in ["SELECT 1/0", "SELECT 1;\nSELECT 2"]:
+        result = run("BEGIN", sql, "SELECT 3", "ROLLBACK")
+        assert "Use ROLLBACK" in result.stderr and not result.stdout
+    assert "incomplete" in run("BEGIN", "COMMIT /*", "*/").stderr
+
+    with sp.Popen([binary, "-qAt", "-c", "BEGIN", "-c", insert, "-c", "COMMIT -- confirm"],
+                  stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.STDOUT) as p:
+        review = read_until(p, b"to commit: ")
+        code = re.search(r"Type ([a-f0-9]{8}) to commit", review)[1]
+        assert query("TABLE checks") == ""
+        p.communicate((code + "\n").encode(), timeout=5)
+        assert p.returncode == 0
+    assert query("TABLE checks") == "73"
+    query("TRUNCATE checks")
+
+
 def check_exit_status(binary):
     for sql, status in [
         ("BEGIN;\nSELECT 1;\nROLLBACK;", 0),
@@ -186,5 +222,6 @@ query("CREATE TABLE checks (i int)")
 for language in ["go", "rust"]:
     binary = Path(__file__).resolve().parents[1] / "bin" / ("spsql-" + language)
     check(binary)
+    check_commands(binary)
     check_exit_status(binary)
     check_streaming(binary)

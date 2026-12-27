@@ -43,17 +43,21 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	cfg, err := pgconn.ParseConfig(dsn)
-	if err != nil {
-		return errors.New("invalid connection settings")
+	if err := os.Setenv("PGAPPNAME", "spsql-go"); err != nil {
+		return err
 	}
-	cfg.RuntimeParams["application_name"] = "spsql-go"
+	// Connect2 checks password file permissions before reading credentials.
 	ctx := context.Background()
-	db, err := pgconn.ConnectConfig(ctx, cfg)
+	db, err := pgconn.Connect2(ctx, dsn, pgconn.ConnectOptions2{})
 	if err != nil {
+		var connectionError *pgconn.ConnectionError
+		if !errors.As(err, &connectionError) || connectionError.Phase == "input" {
+			return errors.New("invalid connection settings")
+		}
 		return err
 	}
 	defer db.Close(ctx)
+	info := db.ConnectionInfo()
 	var read func(string) (string, error)
 	commandMode := len(commands) > 0
 	terminalInput := readline.IsTerminal(int(os.Stdin.Fd()))
@@ -93,7 +97,7 @@ func run() error {
 	if environment == "" {
 		environment = "UNLABELLED"
 	}
-	label := safe(fmt.Sprintf("[%s] %s@%s/%s", environment, cfg.User, db.Conn().RemoteAddr(), cfg.Database))
+	label := safe(fmt.Sprintf("[%s] %s@%s/%s", environment, info.User, db.Conn().RemoteAddr(), info.Database))
 	if !output.quiet && !commandMode {
 		fmt.Println("Use BEGIN; to start, end SQL statements with ; and quit with \\q.")
 	}

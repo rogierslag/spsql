@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-unset PGSERVICE PGHOSTADDR PGOPTIONS PGPASSWORD PGSSLMODE PGSSLROOTCERT
+unset PGSERVICE PGHOSTADDR PGOPTIONS PGPASSFILE PGPASSWORD PGSSLMODE PGSSLROOTCERT
 dir=$(mktemp -d /tmp/spsql.XXXXXXXX)
 cleanup() {
   if [[ -f "$dir/data/postmaster.pid" ]]; then
@@ -10,6 +10,7 @@ cleanup() {
   rm -rf -- "$dir"
 }
 trap cleanup EXIT
+export HOME="$dir" PGPASSFILE="$dir/unused"
 export PGHOST="$dir" PGDATABASE=spsql_test PGUSER=spsql_tester
 PGPORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 export PGPORT

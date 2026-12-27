@@ -216,11 +216,28 @@ def check_streaming(binary):
     print(binary.name, "streams results")
 
 
+def check_password_failure(binary):
+    root = Path(os.environ["PGHOST"])
+    password = (root / "password").read_text().strip()
+    # The first match for spsql_test is wrong. The next match would work.
+    path = root / "custom passfile"
+    env = dict(os.environ, PGHOST="localhost", PGSSLMODE="verify-full",
+               PGSSLROOTCERT=str(root / "ca.crt"), PGPASSFILE=str(path))
+    for client in ["psql", binary]:
+        args = ["-Xw"] if client == "psql" else []
+        result = sp.run([client, *args, "-c", "BEGIN", "-c", "INSERT INTO checks VALUES (42)",
+                         "-c", "COMMIT"], input="", capture_output=True, text=True, env=env, timeout=8)
+        assert result.returncode != 0 and "authentication" in result.stderr.lower()
+        assert password not in result.stdout + result.stderr
+        assert query("TABLE checks") == ""
+
+
 query('CREATE TABLE users (id int, "COMMIT;" text)')
 query("INSERT INTO users VALUES (1, 'still here')")
 query("CREATE TABLE checks (i int)")
 for language in ["go", "rust"]:
     binary = Path(__file__).resolve().parents[1] / "bin" / ("spsql-" + language)
+    check_password_failure(binary)
     check(binary)
     check_commands(binary)
     check_exit_status(binary)

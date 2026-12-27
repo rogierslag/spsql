@@ -1,6 +1,19 @@
 # Sourced by test.sh before starting the private cluster. Unix sockets
 # stay inside the private directory. TCP only accepts SCRAM over TLS.
 openssl rand -hex 24 > "$dir/password"
+# Keep the disposable SCRAM credentials in the cluster's private directory
+# under test.sh's umask 077. Never relax permissions on either file.
+{
+  printf 'localhost:%s:spsql_test:%s:' "$PGPORT" "$PGUSER"
+  cat "$dir/password"
+} > "$dir/.pgpass"
+{
+  printf '# comment\nmalformed\nother:*:*:*:wrong\n*:1:*:*:wrong\n*:*:*:other:wrong\n'
+  printf '*:*:spsql_test:*:wrong\nlocalhost:*:space db:%s:' "$PGUSER"
+  cat "$dir/password"
+  printf '*:*:spsql_test:*:'
+  cat "$dir/password"
+} > "$dir/custom passfile"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=spsql-test-ca \
   -keyout "$dir/ca.key" -out "$dir/ca.crt" 2>"$dir/openssl.log"
 openssl req -newkey rsa:2048 -nodes -subj /CN=localhost \

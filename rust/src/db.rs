@@ -3,7 +3,7 @@ use postgres_client::{Config, Host, TxStatus};
 
 pub struct Connection {
     client: Wire,
-    output: crate::options::Output,
+    pub output: crate::options::Output,
     pub failed: bool,
     pub label: String,
     tags: std::collections::VecDeque<String>,
@@ -67,8 +67,16 @@ impl Connection {
         }
         out.flush()
     }
+    pub fn show_error(&self) {
+        eprintln!("{}", self.client.last_error);
+    }
     pub fn execute(&mut self, sql: &str) -> Result<(), String> {
-        match self.client.execute(sql, &self.output) {
+        let start = std::time::Instant::now();
+        let result = self.client.execute(sql, &self.output);
+        if self.output.timing && sql != crate::TRANSACTION_LIMITS {
+            println!("Time: {:.3} ms", start.elapsed().as_secs_f64() * 1000.0)
+        }
+        match result {
             Ok(tag) => {
                 self.failed |= tag.is_none();
                 if self.state() == "LOCKED" {

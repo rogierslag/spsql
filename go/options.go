@@ -14,7 +14,7 @@ import (
 type outputOptions struct {
 	quiet, tuples, unaligned, raw bool
 	separator                     string
-	hideLimits                    bool
+	hideLimits, expanded, timing  bool
 }
 
 func (output *outputOptions) connectionArgs(args []string, commands *[]string) (string, error) {

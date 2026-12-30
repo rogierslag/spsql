@@ -64,6 +64,7 @@ pub struct Wire {
     socket: Box<dyn Socket>,
     buffer: BytesMut,
     pub status: TxStatus,
+    pub last_error: String,
 }
 
 fn check_setting(name: &str, value: &str) -> Result<()> {
@@ -136,6 +137,7 @@ impl Wire {
             socket,
             buffer: core.read_buf_mut().split(),
             status: core.tx_status(),
+            last_error: "No previous error.".into(),
         })
     }
 
@@ -181,6 +183,7 @@ impl Wire {
         let mut tag = None;
         let hidden = format.hide_limits && sql == crate::TRANSACTION_LIMITS;
         let mut rows = 0;
+        let mut names = Vec::new();
         let mut has_fields = false;
         let field_text = |out: &mut dyn Write, text: &str| -> io::Result<()> {
             if format.raw {
@@ -200,29 +203,46 @@ impl Wire {
             match self.receive()? {
                 Message::RowDescription(row) => {
                     has_fields = true;
-                    if hidden || format.tuples {
+                    names.clear();
+                    if hidden || (format.tuples && !format.expanded) {
                         continue;
                     }
                     let mut fields = row.fields();
                     let mut first = true;
                     while let Some(field) = fields.next()? {
+                        if format.expanded {
+                            names.push(field.name().to_owned());
+                            continue;
+                        }
                         if !first {
                             out.write_all(format.separator.as_bytes())?
                         }
                         first = false;
                         field_text(&mut out, field.name())?;
                     }
-                    writeln!(out)?;
+                    if !format.expanded {
+                        writeln!(out)?;
+                    }
                 }
                 Message::DataRow(row) => {
                     if hidden {
                         continue;
                     }
                     rows += 1;
+                    if format.expanded && !format.tuples {
+                        writeln!(out, "-[ RECORD {rows} ]-")?;
+                    }
+                    let mut names = names.iter();
                     let mut ranges = row.ranges();
                     let mut first = true;
                     while let Some(value) = ranges.next()? {
-                        if !first {
+                        if format.expanded {
+                            if !first {
+                                writeln!(out)?;
+                            }
+                            field_text(&mut out, names.next().ok_or("missing column name")?)?;
+                            write!(out, " | ")?;
+                        } else if !first {
                             out.write_all(format.separator.as_bytes())?
                         }
                         first = false;
@@ -250,8 +270,25 @@ impl Wire {
                 }
                 Message::ErrorResponse(error) => {
                     tag = None;
+                    self.last_error.clear();
                     let mut fields = error.fields();
                     while let Some(field) = fields.next()? {
+                        let key = match field.type_() {
+                            b'C' => "SQLSTATE",
+                            b'M' => "ERROR",
+                            b'D' => "DETAIL",
+                            b'H' => "HINT",
+                            b'W' => "CONTEXT",
+                            b'R' => "ROUTINE",
+                            _ => continue,
+                        };
+                        if !self.last_error.is_empty() {
+                            self.last_error.push('\n')
+                        }
+                        self.last_error.push_str(&format!(
+                            "{key}: {}",
+                            String::from_utf8_lossy(field.value_bytes()).escape_debug()
+                        ));
                         if field.type_() == b'M' {
                             writeln!(
                                 io::stderr(),

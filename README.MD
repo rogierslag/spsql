@@ -37,6 +37,20 @@ Set `SPSQL_ENV=PRODUCTION` in the operator environment to label the prompt and c
 
 Before asking for confirmation, both clients print the last 20 successful PostgreSQL command tags to stderr. For example, `UPDATE 3` means the statement updated three rows. The review counts omitted statements and includes work later undone by savepoints. It shows execution history without copying SQL literals. It cannot tell you the net effect of triggers or functions.
 
+Use a backslash command on its own line at the prompt or on stdin. The `-c` option still takes SQL only.
+
+| Command | What it does |
+| --- | --- |
+| `\?` | Show supported commands. |
+| `\conninfo` | Print the environment, user, endpoint and database from the prompt. |
+| `\p`, `\print` | Show unfinished SQL with control characters escaped. |
+| `\r`, `\reset` | Discard unfinished SQL. |
+| `\x`, `\timing` | Toggle expanded rows or query duration. Append `on` or `off` to set either explicitly. |
+| `\errverbose` | Show the last server error with SQLSTATE and available detail, hint, context and routine. |
+| `\q`, `\quit` | Disconnect. |
+
+These commands work in every transaction state. Unknown commands and unsupported arguments such as `\x auto` fail without sending SQL.
+
 Enter the displayed random code to confirm a commit. Any other answer leaves the transaction open. Use the up arrow for session history, `\r` to clear unfinished input and `\q` to disconnect. PostgreSQL discards uncommitted changes when the connection closes. If the connection fails during COMMIT, verify the outcome separately before retrying.
 
 ## Connection services

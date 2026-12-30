@@ -22,6 +22,40 @@ def read_until(p, suffix):
     return data.decode()
 
 
+def check_interactive(binary):
+    def run(script):
+        return sp.run([binary, "-q"], input=script, text=True, capture_output=True, timeout=8)
+
+    result = run(r"""\?
+\conninfo
+SELECT discarded
+\print
+\reset
+BEGIN;
+SELECT 40
+\p
+\x on
+\timing on
++ 2 AS answer, NULL AS missing;
+\x
+\timing
+SELECT 17 AS normal;
+ROLLBACK;
+\quit
+SELECT 1;
+""")
+    assert result.returncode == 0, result
+    for part in [r"\conninfo", "spsql_tester@", "spsql_test", "SELECT discarded",
+                 "SELECT 40", "answer | 42", "missing | <NULL>", "normal\n17"]:
+        assert part in result.stdout, result
+    assert result.stdout.count("Time: ") == 1, result
+    result = run("BEGIN;\nSELECT 1/0;\n\\errverbose\n\\conninfo\nROLLBACK;\n")
+    assert result.returncode and "22012" in result.stderr and "spsql_test" in result.stdout, result
+    for command in [r"\unknown", r"\quit extra", r"\x auto", r"\timing on off"]:
+        result = run(command + "\nBEGIN;\nSELECT 123;\nROLLBACK;\n")
+        assert result.returncode and "Refused" in result.stderr and "123" in result.stdout, result
+
+
 def check(binary):
     def send(line, state="TX", expected=""):
         p.stdin.write((line + "\n").encode())
@@ -252,6 +286,7 @@ for language in ["go", "rust"]:
     binary = Path(__file__).resolve().parents[1] / "bin" / ("spsql-" + language)
     check_service_failure(binary)
     check_password_failure(binary)
+    check_interactive(binary)
     check(binary)
     check_commands(binary)
     check_exit_status(binary)

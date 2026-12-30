@@ -1,19 +1,66 @@
 // Both clients embed the same queries. Lines starting with --+ add verbose columns.
-pub fn query(line: &str) -> Option<(String, Vec<String>)> {
-    let command = line.split_whitespace().next()?;
+pub struct Request {
+    pub sql: String,
+    pub params: Vec<String>,
+    pub expanded: bool,
+}
+fn valid_filters(filters: &str, allowed: &str) -> bool {
+    filters
+        .chars()
+        .all(|c| allowed.contains(c) && filters.matches(c).count() == 1)
+}
+
+pub fn query(line: &str) -> Option<Request> {
+    let mut command = line.split_whitespace().next()?;
     let arg = line[command.len()..].trim();
-    let verbose = command.ends_with('+');
-    let command = command.strip_suffix('+').unwrap_or(command);
-    let system = command.ends_with('S');
-    let command = command.strip_suffix('S').unwrap_or(command);
+    // The first x in \dx belongs to the command.
+    let (mut verbose, mut system, mut expanded) = (false, false, false);
+    while command.len() > 2 && command != "\\dx" {
+        let flag = match command.as_bytes().last()? {
+            b'+' => &mut verbose,
+            b'S' => &mut system,
+            b'x' => &mut expanded,
+            _ => break,
+        };
+        if *flag {
+            return None;
+        }
+        *flag = true;
+        command = &command[..command.len() - 1];
+    }
+    if system
+        && !matches!(
+            command,
+            "\\du"
+                | "\\dg"
+                | "\\drg"
+                | "\\dn"
+                | "\\dL"
+                | "\\dd"
+                | "\\dT"
+                | "\\dD"
+                | "\\do"
+                | "\\dc"
+                | "\\dO"
+                | "\\da"
+                | "\\dp"
+                | "\\z"
+        )
+        && !command.starts_with("\\df")
+        && !command
+            .strip_prefix("\\d")?
+            .chars()
+            .all(|c| "tivmsE".contains(c))
+    {
+        return None;
+    }
     let (mut name, schema) = pattern(arg)?;
     if system && arg.is_empty() {
         name = "%".into()
     }
     let mut args = vec![name];
     let sql = match command {
-        "\\du" => include_str!("../../go/catalog/roles.sql"),
-        "\\dg" => include_str!("../../go/catalog/roles.sql"),
+        "\\du" | "\\dg" => include_str!("../../go/catalog/roles.sql"),
         "\\db" => include_str!("../../go/catalog/tablespaces.sql"),
         "\\drg" => include_str!("../../go/catalog/memberships.sql"),
         "\\drds" => include_str!("../../go/catalog/role_settings.sql"),
@@ -39,23 +86,30 @@ pub fn query(line: &str) -> Option<(String, Vec<String>)> {
         _ => {
             args.push(schema.clone());
             match command {
-                "\\df" | "\\da" | "\\dfa" | "\\dfn" | "\\dfp" | "\\dft" | "\\dfw" => {
+                cmd if cmd == "\\da"
+                    || cmd
+                        .strip_prefix("\\df")
+                        .is_some_and(|s| valid_filters(s, "anptw")) =>
+                {
                     args.push(command.strip_prefix("\\df").unwrap_or("a").into());
                     include_str!("../../go/catalog/functions.sql")
                 }
                 cmd if cmd.starts_with("\\dP") => {
                     let filters = &cmd[3..];
-                    if filters
-                        .chars()
-                        .any(|c| !"itn".contains(c) || filters.matches(c).count() > 1)
-                    {
+                    if !valid_filters(filters, "itn") {
                         return None;
                     }
                     args.push(filters.into());
                     include_str!("../../go/catalog/partitions.sql")
                 }
-                "\\sv" => include_str!("../../go/catalog/views.sql"),
-                "\\sf" => include_str!("../../go/catalog/routines.sql"),
+                "\\sv" | "\\sf" if !arg.is_empty() => {
+                    args.push(verbose.to_string());
+                    if command == "\\sv" {
+                        include_str!("../../go/catalog/views.sql")
+                    } else {
+                        include_str!("../../go/catalog/routines.sql")
+                    }
+                }
                 "\\dT" => include_str!("../../go/catalog/types.sql"),
                 "\\dD" => include_str!("../../go/catalog/domains.sql"),
                 "\\do" => include_str!("../../go/catalog/operators.sql"),
@@ -72,7 +126,11 @@ pub fn query(line: &str) -> Option<(String, Vec<String>)> {
                 "\\d" if !arg.is_empty() => include_str!("../../go/catalog/describe.sql"),
                 _ => {
                     let mut kinds = String::new();
-                    for c in command.strip_prefix("\\d")?.chars() {
+                    let filters = command.strip_prefix("\\d")?;
+                    if !valid_filters(filters, "tivmsE") {
+                        return None;
+                    }
+                    for c in filters.chars() {
                         kinds.push_str(match c {
                             't' => "rp",
                             'v' => "v",
@@ -95,14 +153,19 @@ pub fn query(line: &str) -> Option<(String, Vec<String>)> {
     if args.len() == 1 && !schema.is_empty() {
         return None;
     }
-    Some((
-        if verbose {
-            sql.replace("--+", "")
-        } else {
-            sql.to_owned()
-        },
-        args,
-    ))
+    let sql = if verbose {
+        if !sql.contains("--+") {
+            return None;
+        }
+        sql.replace("--+", "")
+    } else {
+        sql.to_owned()
+    };
+    Some(Request {
+        sql,
+        params: args,
+        expanded,
+    })
 }
 
 // Convert psql globs to LIKE parameters. Empty strings mean no filter.

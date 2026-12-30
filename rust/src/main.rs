@@ -118,6 +118,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 "\\?" => println!(
                     r"\?  Show commands
+Append S for system objects, + for details, x for one expanded result
 \d [pattern]  List relations or describe matches
 \dt \di \dv \dm \ds \dE  Tables, indexes, views, materialized views, sequences, foreign tables
 \dn \du \l (\list) \df \dx  Schemas, roles, databases, functions, extensions
@@ -173,7 +174,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             continue;
         }
-        let (sql, params, current) = if let Some((sql, params)) = catalog {
+        let expanded = catalog.as_ref().is_some_and(|request| request.expanded);
+        let (sql, params, current) = if let Some(catalog::Request { sql, params, .. }) = catalog {
             // Leave unfinished input alone and use the normal SQL guard below.
             let mut current = Scanner::default();
             current.feed(&sql);
@@ -228,7 +230,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!("Commit cancelled.")
                 }
             }
-            ("TX", _) if current.allowed() => db.execute(&sql, &params)?,
+            ("TX", _) if current.allowed() => {
+                let previous = db.output.expanded;
+                db.output.expanded |= expanded;
+                db.execute(&sql, &params)?;
+                db.output.expanded = previous;
+            }
             _ => {
                 db.failed = true;
                 eprintln!("Refused. Unsupported statement.")

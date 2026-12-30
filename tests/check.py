@@ -28,12 +28,16 @@ def check_catalog(binary):
 
     # Compare visible names with psql, allowing extra columns to differ.
     for command in [r"\d", r"\dt public.u?er*", r"\dtS pg_catalog.pg_class", r"\dn public",
-                    r"\du spsql_tester", r"\l spsql_test", r"\dx plpgsql", r"\df pg_catalog.abs"]:
+                    r"\du spsql_tester", r"\l spsql_test", r"\dx plpgsql", r"\df pg_catalog.abs",
+                    r"\db pg_default", r"\dg spsql_tester", r"\dfw pg_catalog.row_number",
+                    r"\da pg_catalog.avg", r"\dL plpgsql", r"\dA btree",
+                    r"\dF pg_catalog.english", r"\dFd pg_catalog.simple",
+                    r"\dFp pg_catalog.default", r"\dFt pg_catalog.simple"]:
         script = "BEGIN;\n" + command + "\nROLLBACK;\n"
         expected = sp.check_output(["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"], input=script, text=True)
         result = run(script)
         assert result.returncode == 0 and expected, (command, result)
-        fields = 1 if command.startswith((r"\dn", r"\du", r"\l", r"\dx")) else 2
+        fields = 1 if command.startswith((r"\dn", r"\du", r"\l", r"\dx", r"\db", r"\dg", r"\dL", r"\dA")) else 2
         def names(output):
             return sorted(row.split("|")[:fields] for row in output.splitlines())
         assert names(result.stdout) == names(expected), (command, result, expected)
@@ -93,6 +97,7 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA explore GRANT SELECT ON TABLES TO readers;
 \sv explore.v
 \sf explore.twice
 \dfn explore.*
+\dfnp+ explore.*
 \dfp explore.*
 \dft explore.*
 \dfw pg_catalog.row_number
@@ -114,7 +119,7 @@ ROLLBACK;
                  "pg_catalog|+|", "integer|", "pg_catalog|C|", "plpgsql|"]:
         assert part in result.stdout, (part, result)
     assert result.stdout.count("CREATE OR REPLACE FUNCTION explore.twice") == 2, result
-    assert result.stdout.count("explore|twice|") == 4, result
+    assert result.stdout.count("explore|twice|") == 6, result
     assert not query("SELECT 1 FROM pg_roles WHERE rolname = 'readers'")
 
     result = run(r"""BEGIN;
@@ -167,6 +172,41 @@ ROLLBACK;
                         ("pg_catalog|simple|", 2)]:
         assert result.stdout.count(part) == count, (part, result)
     assert not query("SELECT 1 FROM pg_foreign_server WHERE srvname = 'test_server'")
+
+    result = run(r"""BEGIN;
+CREATE VIEW sample AS SELECT 19 AS value;
+CREATE FUNCTION sample_f() RETURNS integer LANGUAGE sql AS 'SELECT 19';
+SELECT 20
+\dtS+ public.users
+\dtvx+ public.*
+\dtxS+ pg_catalog.pg_class
+\dxx plpgsql
+\sv+x public.sample
+\sf+x public.sample_f
++ 2 AS answer;
+\dx plpgsql
+ROLLBACK;
+""")
+    assert result.returncode == 0, result
+    for part in ["public|users|table|", "Name | users", "Name | sample", "Name | pg_class",
+                 "Name | plpgsql", "Line | 1", "Line | 2", "Definition | CREATE OR REPLACE FUNCTION",
+                 "\n22\nplpgsql|"]:
+        assert part in result.stdout, (part, result)
+    result = run(r"""BEGIN;
+\dt++
+\dtxx
+\dtt
+\dfaa
+\dPS
+\dp+
+\sf
+\sv
+\dtSx+ public.users; COMMIT;
+SELECT 42;
+ROLLBACK;
+""")
+    assert result.returncode and result.stderr.count("Unsupported command") == 9, result
+    assert result.stdout == "42\n", result
 
     result = run(r"""\dt
 BEGIN;

@@ -68,7 +68,7 @@ Start a transaction with `BEGIN;` before using any of the following commands. Ea
 | `\dn`, `\du`, `\l` or `\list` | Schemas, roles or databases. |
 | `\df`, `\dx` | Functions and procedures, or installed extensions. |
 | `\sv`, `\sf` | Show the view query or routine definition for each match, including overloads. |
-| `\dfa` or `\da`, `\dfn`, `\dfp`, `\dft`, `\dfw` | Aggregates, ordinary functions, procedures, trigger functions or window functions. |
+| `\dfa` or `\da`, `\dfn`, `\dfp`, `\dft`, `\dfw` | Aggregates, ordinary functions, procedures, trigger functions or window functions. Combine filters, e.g. `\dfnp`. |
 | `\db`, `\dg`, `\drg`, `\drds`, `\ddp` | Tablespaces, roles, memberships, role setting names and default privileges. Filter the last three by role. Setting values are omitted to avoid exposing secrets. |
 | `\dconfig`, `\dd` | Non-default settings (use `*` for all) and comments on constraints, rules, triggers and operators. Connection strings and sensitive settings are redacted. |
 | `\dT`, `\dD`, `\do`, `\dC`, `\dc`, `\dO`, `\dL` | Types, domains, operators, casts, conversions, collations and languages. Quote operator symbols as identifiers. Casts match either displayed type name. |
@@ -82,7 +82,9 @@ Start a transaction with `BEGIN;` before using any of the following commands. Ea
 
 Use `*` for any number of characters and `?` for one, as in `\dt public.user*`. Double quotes preserve case, dots and literal wildcards, as in `\d "Sales"."Order Items"`. Unquoted ASCII letters fold to lowercase. Relations and functions accept a schema pattern. Without a schema, visibility follows the search path.
 
-Append `S` to include system objects where they are hidden by default. An explicit pattern also searches system objects. Append `+` for extra columns, for example `\dtS+` or `\d+ users`. Privilege commands have no `+` form. Use `\x` separately for expanded output. Both clients use their normal row format and return zero rows for unmatched patterns. They support one glob pattern per command and omit psql's regular expressions, function argument filters and per-command expanded output.
+Append `S` to include system objects where they are hidden by default. An explicit pattern also searches system objects. Append `+` for extra columns, for example `\dtS+` or `\d+ users`. Append `x` to expand just that result, e.g. `\dtSx+`. Use `\d+x` for relations and `\dxx` for extensions because `\dx` lists extensions. Use `\x` separately to change the session setting.
+
+`\sf` and `\sv` require a pattern. With `+` they return one row per numbered line of the server definition. `\dp`, `\z`, `\drds`, `\ddp` and `\dd` have no `+` form. Duplicate modifiers and unsupported forms are refused. Both clients use their normal row format and return zero rows for unmatched patterns. They support one glob pattern per command and omit psql's regular expressions and additional arguments such as function argument filters.
 
 ### Commit or disconnect
 

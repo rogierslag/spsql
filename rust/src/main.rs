@@ -1,6 +1,7 @@
 mod options;
 mod pgpass;
 mod scan;
+mod service;
 mod wire;
 use scan::Scanner;
 mod db;

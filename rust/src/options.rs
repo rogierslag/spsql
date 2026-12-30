@@ -54,10 +54,8 @@ pub fn parse() -> Result<Option<Invocation>, String> {
         );
         return Ok(None);
     }
-    for key in ["PGHOSTADDR", "PGSERVICE"] {
-        if env::var_os(key).is_some_and(|s| !s.is_empty()) {
-            return Err(format!("{key} is unsupported. Specify PGHOST explicitly"));
-        }
+    if env::var_os("PGHOSTADDR").is_some_and(|s| !s.is_empty()) {
+        return Err("PGHOSTADDR is unsupported. Specify PGHOST explicitly".into());
     }
     let mut pos = m.free.iter().cloned();
     let db = m.opt_strs("dbname").pop().or_else(|| pos.next());
@@ -87,27 +85,39 @@ pub fn parse() -> Result<Option<Invocation>, String> {
         }
         other => (String::new(), other),
     };
+    let (dsn, name) = extract_parameter(&dsn, "service").ok_or("invalid connection settings")?;
+    let mut service = crate::service::load(name)?;
+    let mut setting =
+        |key: &str, variable: &str| service.remove(key).or_else(|| env::var(variable).ok());
     let defaults = [
-        ("host", host.or_else(|| env::var("PGHOST").ok())),
-        ("port", port.or_else(|| env::var("PGPORT").ok())),
-        ("user", user.or_else(|| env::var("PGUSER").ok())),
-        ("dbname", dbname.or_else(|| env::var("PGDATABASE").ok())),
-        ("sslmode", env::var("PGSSLMODE").ok()),
-        ("sslrootcert", env::var("PGSSLROOTCERT").ok()),
+        ("host", host.or_else(|| setting("host", "PGHOST"))),
+        ("port", port.or_else(|| setting("port", "PGPORT"))),
+        ("user", user.or_else(|| setting("user", "PGUSER"))),
+        ("dbname", dbname.or_else(|| setting("dbname", "PGDATABASE"))),
+        ("sslmode", setting("sslmode", "PGSSLMODE")),
+        ("sslrootcert", setting("sslrootcert", "PGSSLROOTCERT")),
+        ("sslnegotiation", service.remove("sslnegotiation")),
+        ("application_name", service.remove("application_name")),
+        ("connect_timeout", service.remove("connect_timeout")),
     ];
-    let (input, passfile) =
-        extract_passfile(&with_defaults(&dsn, &defaults)).ok_or("invalid connection settings")?;
+    let (dsn, passfile) =
+        extract_parameter(&dsn, "passfile").ok_or("invalid connection settings")?;
+    let passfile = passfile.or_else(|| service.remove("passfile"));
+    let input = with_defaults(&dsn, &defaults);
     let mut cfg = Config::parse(&input).map_err(|_| "invalid connection settings")?;
     if cfg.get_password().is_none_or(str::is_empty)
-        && let Some(v) = env::var("PGPASSWORD")
-            .ok()
+        && let Some(v) = service
+            .remove("password")
+            .or_else(|| env::var("PGPASSWORD").ok())
             .filter(|v| !v.is_empty())
             .or_else(|| crate::pgpass::lookup(&cfg, passfile))
     {
         cfg = cfg.password(v)
     }
     if cfg.get_options().is_none()
-        && let Ok(v) = env::var("PGOPTIONS")
+        && let Some(v) = service
+            .remove("options")
+            .or_else(|| env::var("PGOPTIONS").ok())
     {
         cfg = cfg.options(v)
     }
@@ -176,17 +186,17 @@ fn with_defaults(dsn: &str, defaults: &[(&str, Option<String>)]) -> String {
     result + query
 }
 
-// The driver does not accept passfile. Preserve the original spelling of
+// The driver does not accept service or passfile. Preserve the original spelling of
 // every other parameter so the driver still handles connection settings.
-fn extract_passfile(input: &str) -> Option<(String, Option<String>)> {
-    let mut passfile = None;
+fn extract_parameter(input: &str, parameter: &str) -> Option<(String, Option<String>)> {
+    let mut extracted = None;
     if input.starts_with("postgresql://") || input.starts_with("postgres://") {
         let uri = input.split('#').next()?;
         let (base, query) = uri.split_once('?').unwrap_or((uri, ""));
         let mut kept = Vec::new();
         for pair in query.split('&').filter(|s| !s.is_empty()) {
             let (key, value) = pair.split_once('=')?;
-            if percent_encoding::percent_decode_str(key).eq(b"passfile".iter().copied()) {
+            if percent_encoding::percent_decode_str(key).eq(parameter.bytes()) {
                 for (i, _) in value.match_indices('%') {
                     if !value
                         .as_bytes()
@@ -197,18 +207,18 @@ fn extract_passfile(input: &str) -> Option<(String, Option<String>)> {
                         return None;
                     }
                 }
-                let path = percent_encoding::percent_decode_str(value)
+                let decoded = percent_encoding::percent_decode_str(value)
                     .decode_utf8()
                     .ok()?;
-                if path.contains('\0') {
+                if decoded.contains('\0') {
                     return None;
                 }
-                passfile = Some(path.into_owned());
+                extracted = Some(decoded.into_owned());
             } else {
                 kept.push(pair);
             }
         }
-        return Some((format!("{base}?{}", kept.join("&")), passfile));
+        return Some((format!("{base}?{}", kept.join("&")), extracted));
     }
 
     let mut rest = input.trim();
@@ -218,8 +228,8 @@ fn extract_passfile(input: &str) -> Option<(String, Option<String>)> {
         let value = value.trim_ascii_start();
         let quoted = value.starts_with('\'');
         let mut chars = value.strip_prefix('\'').unwrap_or(value).chars();
-        let mut path = String::new();
-        let is_passfile = key.trim_ascii_end() == "passfile";
+        let mut decoded = String::new();
+        let selected = key.trim_ascii_end() == parameter;
         loop {
             let ch = match chars.next() {
                 None if quoted => return None,
@@ -229,24 +239,28 @@ fn extract_passfile(input: &str) -> Option<(String, Option<String>)> {
                 Some('\\') => chars.next()?,
                 Some(c) => c,
             };
-            if is_passfile {
-                path.push(ch);
+            if selected {
+                decoded.push(ch);
             }
         }
-        if is_passfile {
-            passfile = Some(path);
+        if selected {
+            extracted = Some(decoded);
         } else {
             kept.push_str(&rest[..rest.len() - chars.as_str().len()]);
             kept.push(' ');
         }
         rest = chars.as_str().trim_ascii_start();
     }
-    Some((kept, passfile))
+    Some((kept, extracted))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn extract_passfile(input: &str) -> Option<(String, Option<String>)> {
+        extract_parameter(input, "passfile")
+    }
 
     #[test]
     fn passfile_preserves_other_parameters() {

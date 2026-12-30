@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -16,8 +17,6 @@ type outputOptions struct {
 	hideLimits                    bool
 }
 
-// Set CLI defaults before pgx resolves the DSN. This keeps explicit DSN
-// settings ahead of flags and environment variables, including TLS settings.
 func (output *outputOptions) connectionArgs(args []string, commands *[]string) (string, error) {
 	flags := pflag.NewFlagSet("spsql-go", pflag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
@@ -49,7 +48,8 @@ func (output *outputOptions) connectionArgs(args []string, commands *[]string) (
 	}
 	pos := flags.Args()
 	var dsn string
-	for _, param := range []struct{ name, key string }{{"host", "PGHOST"}, {"port", "PGPORT"}, {"dbname", "PGDATABASE"}, {"username", "PGUSER"}} {
+	defaults := make(map[string]string)
+	for _, param := range []struct{ name, key string }{{"host", "host"}, {"port", "port"}, {"dbname", "dbname"}, {"username", "user"}} {
 		value, _ := flags.GetString(param.name)
 		if !flags.Changed(param.name) {
 			if (param.name != "dbname" && param.name != "username") || len(pos) == 0 {
@@ -70,12 +70,56 @@ func (output *outputOptions) connectionArgs(args []string, commands *[]string) (
 			dsn = value
 			continue
 		}
-		if err := os.Setenv(param.key, value); err != nil {
-			return "", err
-		}
+		defaults[param.key] = value
 	}
 	if len(pos) > 0 {
 		return "", errors.New("unexpected positional argument")
 	}
-	return dsn, nil
+	return withDefaults(dsn, defaults), nil
+}
+
+// pgx resolves explicit settings before services, then environment variables.
+// Keep flags explicit, but let the DSN override them.
+func withDefaults(dsn string, defaults map[string]string) string {
+	if len(defaults) == 0 {
+		return dsn
+	}
+	if !strings.HasPrefix(dsn, "postgres://") && !strings.HasPrefix(dsn, "postgresql://") {
+		var prefix strings.Builder
+		escape := strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+		for key, value := range defaults {
+			fmt.Fprintf(&prefix, "%s='%s' ", key, escape.Replace(value))
+		}
+		return prefix.String() + dsn
+	}
+	// A query parameter overrides the URI authority. Add only missing fields.
+	base, query, _ := strings.Cut(dsn, "?")
+	_, authority, _ := strings.Cut(base, "://")
+	authority, _, _ = strings.Cut(authority, "/")
+	if i := strings.LastIndexByte(authority, '@'); i >= 0 {
+		if i > 0 && authority[0] != ':' {
+			delete(defaults, "user")
+		}
+		authority = authority[i+1:]
+	}
+	if i := strings.LastIndexByte(authority, ':'); i > strings.LastIndexByte(authority, ']') {
+		if i+1 < len(authority) {
+			delete(defaults, "port")
+		}
+		authority = authority[:i]
+	}
+	if authority != "" {
+		delete(defaults, "host")
+	}
+	var params []string
+	for key, value := range defaults {
+		params = append(params, key+"="+strings.ReplaceAll(url.QueryEscape(value), "+", "%20"))
+	}
+	if len(params) == 0 {
+		return dsn
+	}
+	if query != "" {
+		params = append(params, query)
+	}
+	return base + "?" + strings.Join(params, "&")
 }

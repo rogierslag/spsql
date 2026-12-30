@@ -69,6 +69,54 @@ ROLLBACK;
         assert part in result.stdout, (part, result)
     assert not query("SELECT 1 FROM pg_namespace WHERE nspname = 'explore'")
 
+    result = run(r"""BEGIN;
+CREATE SCHEMA explore;
+CREATE VIEW explore.v AS SELECT 73 AS view_value;
+CREATE DOMAIN explore.positive AS int CHECK (VALUE > 0);
+CREATE FUNCTION explore.twice(int) RETURNS int LANGUAGE sql AS 'SELECT $1 * 2';
+CREATE FUNCTION explore.twice(bigint) RETURNS bigint LANGUAGE sql AS 'SELECT $1 * 2';
+CREATE PROCEDURE explore.proc() LANGUAGE sql AS 'SELECT 1';
+CREATE FUNCTION explore.on_insert() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+CREATE TABLE explore.t (id int CONSTRAINT unique_id UNIQUE);
+COMMENT ON CONSTRAINT unique_id ON explore.t IS 'test comment';
+CREATE ROLE readers;
+GRANT readers TO spsql_tester;
+ALTER ROLE readers SET work_mem = '6MB';
+ALTER DEFAULT PRIVILEGES IN SCHEMA explore GRANT SELECT ON TABLES TO readers;
+\db+ pg_default
+\dg readers
+\drg spsql_tester
+\drds readers
+\ddp spsql_tester
+\dconfig+ server_version
+\dd explore.unique_id
+\sv explore.v
+\sf explore.twice
+\dfn explore.*
+\dfp explore.*
+\dft explore.*
+\dfw pg_catalog.row_number
+\dfa pg_catalog.sum
+\da pg_catalog.avg
+\dT+ explore.*
+\dD explore.*
+\do pg_catalog."+"
+\dC integer
+\dcS
+\dO pg_catalog."C"
+\dL plpgsql
+ROLLBACK;
+""")
+    assert result.returncode == 0, result
+    for part in ["pg_default|", "spsql_tester|readers", "readers||work_mem", "spsql_tester|explore|",
+                 "server_version|", "test comment", "view_value", "explore|proc|", "explore|on_insert|",
+                 "pg_catalog|row_number|", "pg_catalog|sum|", "pg_catalog|avg|", "explore|positive|integer",
+                 "pg_catalog|+|", "integer|", "pg_catalog|C|", "plpgsql|"]:
+        assert part in result.stdout, (part, result)
+    assert result.stdout.count("CREATE OR REPLACE FUNCTION explore.twice") == 2, result
+    assert result.stdout.count("explore|twice|") == 4, result
+    assert not query("SELECT 1 FROM pg_roles WHERE rolname = 'readers'")
+
     result = run(r"""\dt
 BEGIN;
 \dt users; COMMIT;

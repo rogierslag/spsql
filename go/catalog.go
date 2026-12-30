@@ -27,6 +27,22 @@ func catalogQuery(line string) (string, [][]byte, bool) {
 	switch cmd {
 	case "\\du":
 		file = "roles"
+	case "\\dg":
+		file = "roles"
+	case "\\db":
+		file = "tablespaces"
+	case "\\drg":
+		file = "memberships"
+	case "\\drds":
+		file = "role_settings"
+	case "\\ddp":
+		file = "default_privileges"
+	case "\\dconfig":
+		file = "settings"
+	case "\\dC":
+		file = "casts"
+	case "\\dL":
+		file = "languages"
 	case "\\dn":
 		file = "schemas"
 	case "\\l", "\\list", "\\dx":
@@ -40,8 +56,29 @@ func catalogQuery(line string) (string, [][]byte, bool) {
 	default:
 		args = append(args, []byte(schema))
 		switch {
-		case cmd == "\\df":
+		case cmd == "\\df" || cmd == "\\da" || len(cmd) == 4 && strings.HasPrefix(cmd, "\\df") && strings.Contains("anptw", cmd[3:]):
+			kind := strings.TrimPrefix(cmd, "\\df")
+			if cmd == "\\da" {
+				kind = "a"
+			}
+			args = append(args, []byte(kind))
 			file = "functions"
+		case cmd == "\\sv":
+			file = "views"
+		case cmd == "\\sf":
+			file = "routines"
+		case cmd == "\\dT":
+			file = "types"
+		case cmd == "\\dD":
+			file = "domains"
+		case cmd == "\\do":
+			file = "operators"
+		case cmd == "\\dc":
+			file = "conversions"
+		case cmd == "\\dO":
+			file = "collations"
+		case cmd == "\\dd":
+			file = "comments"
 		case cmd == "\\dp" || cmd == "\\z":
 			if verbose {
 				return "", nil, false

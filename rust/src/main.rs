@@ -122,6 +122,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 \dt \di \dv \dm \ds \dE  Tables, indexes, views, materialized views, sequences, foreign tables
 \dn \du \l (\list) \df \dx  Schemas, roles, databases, functions, extensions
 \dp (\z)  Privileges
+\db \dg \drg \drds \ddp \dconfig \dd  Tablespaces, roles, settings and comments
+\sv \sf  View and routine definitions
+\df[a|n|p|t|w] \da  Filter routines or list aggregates
+\dT \dD \do \dC \dc \dO \dL  Types, domains, operators, casts, conversions, collations, languages
 \h (\help) [topic]  SQL syntax     \copyright  PostgreSQL license
 \a \t \f \C \pset  Output format, tuples, separator, title and settings
 \echo \qecho \warn  Print messages

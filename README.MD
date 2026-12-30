@@ -67,6 +67,11 @@ Start a transaction with `BEGIN;` before using any of the following commands. Ea
 | `\dt`, `\di`, `\dv`, `\dm`, `\ds`, `\dE` | Tables, indexes, views, materialized views, sequences or foreign tables. Combine filters with e.g. `\dtv`. |
 | `\dn`, `\du`, `\l` or `\list` | Schemas, roles or databases. |
 | `\df`, `\dx` | Functions and procedures, or installed extensions. |
+| `\sv`, `\sf` | Show the view query or routine definition for each match, including overloads. |
+| `\dfa` or `\da`, `\dfn`, `\dfp`, `\dft`, `\dfw` | Aggregates, ordinary functions, procedures, trigger functions or window functions. |
+| `\db`, `\dg`, `\drg`, `\drds`, `\ddp` | Tablespaces, roles, memberships, role setting names and default privileges. Filter the last three by role. Setting values are omitted to avoid exposing secrets. |
+| `\dconfig`, `\dd` | Non-default settings (use `*` for all) and comments on constraints, rules, triggers and operators. Connection strings and sensitive settings are redacted. |
+| `\dT`, `\dD`, `\do`, `\dC`, `\dc`, `\dO`, `\dL` | Types, domains, operators, casts, conversions, collations and languages. Quote operator symbols as identifiers. Casts match either displayed type name. |
 | `\dp` or `\z` | Relation and column privileges. |
 
 Use `*` for any number of characters and `?` for one, as in `\dt public.user*`. Double quotes preserve case, dots and literal wildcards, as in `\d "Sales"."Order Items"`. Unquoted ASCII letters fold to lowercase. Relations and functions accept a schema pattern. Without a schema, visibility follows the search path.

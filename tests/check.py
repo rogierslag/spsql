@@ -232,11 +232,25 @@ def check_password_failure(binary):
         assert query("TABLE checks") == ""
 
 
+def check_service_failure(binary):
+    path = Path(os.environ["PGHOST"]) / "invalid-service.conf"
+    path.write_text("[other]\ndbname=spsql_test\n[invalid]\nunknown_setting=1\n")
+    # nextval survives rollback, so this catches SQL even if the session aborts.
+    for service in ["missing", "invalid"]:
+        env = dict(os.environ, PGSERVICEFILE=str(path), PGSERVICE=service)
+        result = sp.run([binary, "-c", "BEGIN", "-c", "SELECT nextval('service_probe')",
+                         "-c", "ROLLBACK"], input="", capture_output=True, text=True, env=env, timeout=8)
+        assert result.returncode != 0 and not result.stdout, result
+        assert query("SELECT is_called FROM service_probe") == "f"
+
+
+query("CREATE SEQUENCE service_probe")
 query('CREATE TABLE users (id int, "COMMIT;" text)')
 query("INSERT INTO users VALUES (1, 'still here')")
 query("CREATE TABLE checks (i int)")
 for language in ["go", "rust"]:
     binary = Path(__file__).resolve().parents[1] / "bin" / ("spsql-" + language)
+    check_service_failure(binary)
     check_password_failure(binary)
     check(binary)
     check_commands(binary)

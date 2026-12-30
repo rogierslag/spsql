@@ -4,7 +4,7 @@ Forget to run `BEGIN;` in psql and your next update can be committed immediately
 
 ## Try it
 
-Use a disposable database first. Use `-h` for the host, `-p` for the port, `-U` for the user and `-d` for the database. You can also pass the database and user as positional arguments. Explicit parameters in a connection string take precedence over command-line defaults. Omitted values fall back to `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE`. Both clients refuse to connect when `PGHOSTADDR` is set. Rust also rejects `PGSERVICE`. Use `PGHOST` or `-h` to specify the destination explicitly.
+Use a disposable database first. Use `-h` for the host, `-p` for the port, `-U` for the user and `-d` for the database. You can also pass the database and user as positional arguments. Both clients refuse to connect when `PGHOSTADDR` is set.
 
 Keep credentials out of the URI and shell history. Both clients can use your existing [password file](#password-files). For remote connections, configure certificate verification with `PGSSLMODE=verify-full` and the appropriate root certificate.
 
@@ -39,9 +39,33 @@ Before asking for confirmation, both clients print the last 20 successful Postgr
 
 Enter the displayed random code to confirm a commit. Any other answer leaves the transaction open. Use the up arrow for session history, `\r` to clear unfinished input and `\q` to disconnect. PostgreSQL discards uncommitted changes when the connection closes. If the connection fails during COMMIT, verify the outcome separately before retrying.
 
+## Connection services
+
+If you use `PGSERVICE=reporting psql`, you can select the same service in either client.
+
+```sh
+PGSERVICE=reporting ./bin/spsql-go
+./bin/spsql-rust -d 'service=reporting dbname=postgres'
+```
+
+The second command takes the connection settings from `[reporting]` and selects the `postgres` database. Check the endpoint, database and user in the prompt before running `BEGIN;`.
+
+Both clients resolve each setting separately. The first value in this table wins.
+
+| Priority | Go and Rust |
+| --- | --- |
+| 1 | Explicit fields in a connection URI or keyword string, including `service` |
+| 2 | `-h`, `-p`, `-U`, a plain database name and positional arguments |
+| 3 | Settings from the service selected by `service` or `PGSERVICE` |
+| 4 | Environment variables such as `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE` and `PGSSLMODE` |
+
+Both clients use `PGSERVICEFILE` when set. Otherwise they look for `~/.pg_service.conf`. If that file is absent and you set `PGSYSCONFDIR`, they look for `pg_service.conf` there. A missing section in the selected file ends the session. Set `PGSERVICEFILE` explicitly if you normally rely on a system installation of libpq.
+
+For a service that works in both clients, use one section per name and one nonempty value per key. Rust accepts `host`, `port`, `user`, `dbname`, `password`, `passfile`, `sslmode`, `sslrootcert`, `sslnegotiation`, `options`, `application_name` and `connect_timeout`. It rejects other keys and duplicate settings. Go uses the pgx service parser, which accepts additional options and takes the last duplicate value.
+
 ## Password files
 
-Both clients look for a password in the connection string first, then in `PGPASSWORD`. If neither supplies a password, they use `~/.pgpass` by default. Run `chmod 0600 ~/.pgpass` to keep it private. Both clients ignore files that grant any permissions to the group or other users.
+Both clients look for a password in the connection string first, then in the service and finally in `PGPASSWORD`. If none supplies a password, they use `~/.pgpass` by default. Run `chmod 0600 ~/.pgpass` to keep it private. Both clients ignore files that grant any permissions to the group or other users.
 
 To select a different file, use `PGPASSFILE` or specify `passfile` in the connection string. These examples work with either binary.
 
@@ -51,7 +75,7 @@ PGPASSFILE=/private/db/pgpass ./bin/spsql-go -h localhost -U operator -d postgre
 ./bin/spsql-go 'postgresql://operator@localhost/postgres?passfile=/private/db/pgpass'
 ```
 
-An explicit `passfile` takes precedence over `PGPASSFILE`. If the selected file is missing or too permissive, neither client tries another file. Within the file, the first entry matching the host, port, database and user wins. Put specific entries before wildcard entries. If PostgreSQL rejects that password, the session ends without running your SQL.
+An explicit `passfile` takes precedence over a service’s `passfile`, which takes precedence over `PGPASSFILE`. If the selected file is missing or too permissive, neither client tries another file. Within the file, the first entry matching the host, port, database and user wins. Put specific entries before wildcard entries. If PostgreSQL rejects that password, the session ends without running your SQL.
 
 ## What the clients enforce
 
@@ -102,7 +126,7 @@ Ending a pipe with an open transaction returns status 1, even if every query suc
 
 - `COPY`, psql scripts, shell escapes, two-phase commits and transaction aliases such as `END` remain disabled.
 - The transaction guard does not validate `WHERE` clauses or replace database privileges. Sequence increments and external effects from functions can survive rollback.
-- The supported options cover common invocations. See [issue #2](https://github.com/rogierslag/spsql/issues/2) for remaining compatibility work, including `-f`, service files and psql metacommands.
+- The supported options cover common invocations. See [issue #2](https://github.com/rogierslag/spsql/issues/2) for remaining compatibility work, including `-f`, variable substitution and psql metacommands.
 
 ## Security checks
 

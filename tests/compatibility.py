@@ -191,6 +191,73 @@ class Compatibility(unittest.TestCase):
                     if arg != missing:
                         self.assertRegex(result.stderr.lower(), "permissions|group or world")
 
+    def test_service_file_selection(self):
+        default = root / ".pg_service.conf"
+        system = root / "pg_service.conf"
+        system.write_text("[example]\ndbname=space db\n")
+        default.write_text("[example]\ndbname=spsql_test\n")
+        try:
+            settings = dict(PGSERVICE="example", PGSYSCONFDIR=str(root))
+            for binary in clients:
+                result = invoke(binary, **settings)
+                self.assertIn(f"identity=spsql_test/{user}", result.stdout.splitlines())
+                result = invoke(binary, PGSERVICEFILE=str(root / "absent"), **settings)
+                self.assertNotEqual(result.returncode, 0)
+            default.unlink()
+            for binary in clients:
+                result = invoke(binary, **settings)
+                self.assertIn(f"identity=space db/{user}", result.stdout.splitlines())
+        finally:
+            default.unlink(missing_ok=True)
+            system.unlink()
+
+    def test_service_precedence(self):
+        path = root / "services.conf"
+        path.write_text(f"""# Disposable cluster
+[local]
+host={root}
+port={port}
+user={user}
+dbname=space db
+[wrong]
+host={root}/missing
+port=1
+user=missing
+dbname=missing
+[secure]
+host=localhost
+port={port}
+user={user}
+dbname=space db
+sslmode=verify-full
+sslrootcert={root}/ca.crt
+passfile={root}/custom passfile
+""")
+        settings = dict(PGSERVICEFILE=str(path), PGSERVICE="local")
+        self.destination(**settings, PGHOST=str(root / "missing"), PGPORT="1",
+                         PGDATABASE="missing", PGUSER="missing")
+        settings["PGSERVICE"] = "wrong"
+        self.destination("-h", str(root), "-p", port, "-U", user, "-d", "spsql_test", **settings)
+        self.destination("service=local dbname=spsql_test", **settings)
+        self.destination("-h", str(root / "missing"), "-p", "1", "-U", "missing",
+                         uri + "/spsql_test?service=local", **settings)
+        self.destination("-h", str(root), "-p", port, "-U", user,
+                         "postgresql:///space%20db?service=wrong", **settings)
+        # Compare the live transport as well as the database and role.
+        args = ["-qAt", "-d", "postgresql:///?service=secure", "-c", "BEGIN", "-c",
+                "SELECT inet_server_addr(), inet_server_port(), current_database(), "
+                "current_user, ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()", "-c", "ROLLBACK"]
+        settings.update(PGSSLMODE="disable", PGSSLROOTCERT=str(root / "other.crt"))
+        for binary in ["psql", *clients]:
+            with self.subTest(binary=str(binary)):
+                result = invoke(binary, args, **settings)
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, f"127.0.0.1|{port}|space db|{user}|t\n", ""))
+                result = invoke(binary, [f"service=secure sslrootcert={root}/other.crt"], **settings)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("identity=", result.stdout)
+                self.assertRegex(result.stderr.lower(), "certificate|issuer|authority")
+
     def test_explicit_tls(self):
         # Even if the environment asks to disable TLS, the DSN must win.
         self.destination(f"host=localhost port={port} sslmode=verify-full sslrootcert={root}/ca.crt",

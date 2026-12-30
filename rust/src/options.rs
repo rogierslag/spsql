@@ -7,6 +7,10 @@ use std::{
 };
 
 pub struct Output {
+    pub title: String,
+    pub null: Option<String>,
+    pub custom_separator: bool,
+    pub footer: bool,
     pub quiet: bool,
     pub expanded: bool,
     pub timing: bool,
@@ -127,6 +131,10 @@ pub fn parse() -> Result<Option<Invocation>, String> {
     let commands = m.opt_strs("command");
     let quiet = m.opt_present("quiet");
     let output = Output {
+        title: String::new(),
+        null: None,
+        custom_separator: m.opt_present("field-separator"),
+        footer: true,
         quiet,
         expanded: false,
         timing: false,

@@ -111,7 +111,37 @@ SELECT 1;
     assert result.stdout.count("Time: ") == 1, result
     result = run("BEGIN;\nSELECT 1/0;\n\\errverbose\n\\conninfo\nROLLBACK;\n")
     assert result.returncode and "22012" in result.stderr and "spsql_test" in result.stdout, result
-    for command in [r"\unknown", r"\quit extra", r"\x auto", r"\timing on off"]:
+    result = run(r"""\h select
+\help CREATE TABLE
+\copyright
+\echo -n hello
+\qecho world
+\warn warning
+\a
+\C Two fields
+\pset null missing
+\pset footer off
+\pset
+BEGIN;
+SELECT 1 AS a, NULL AS b;
+\f ,
+\t on
+SELECT 2, 3;
+\pset tuples_only off
+\pset title
+\pset fieldsep /
+\pset format aligned
+\pset expanded off
+SELECT 4 AS c, 5 AS d;
+SELECT 1/0;
+\echo failed
+ROLLBACK;
+""")
+    assert result.returncode and "warning" in result.stderr and "Unsupported" not in result.stderr, result
+    for part in ["SELECT expressions", "CREATE TABLE", "PostgreSQL Global Development Group",
+                 "helloworld", "format unaligned", "Two fields\na|b\n1|missing\n2,3\nc/d\n4/5", "failed"]:
+        assert part in result.stdout, (part, result)
+    for command in [r"\pset format html", r"\echo `date`", r"\t auto", r"\h nonsense", r"\unknown", r"\quit extra", r"\x auto", r"\timing on off"]:
         result = run(command + "\nBEGIN;\nSELECT 123;\nROLLBACK;\n")
         assert result.returncode and "Refused" in result.stderr and "123" in result.stdout, result
 

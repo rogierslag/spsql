@@ -42,6 +42,11 @@ Use a backslash command on its own line at the prompt or on stdin. The `-c` opti
 | Command | What it does |
 | --- | --- |
 | `\?` | Show supported commands. |
+| `\h`, `\help` | Show a local syntax summary for accepted SQL statements. Use a prefix such as `\h create table` or `*` for all topics. The summary is independent of the server version. |
+| `\copyright` | Show the PostgreSQL license. |
+| `\echo`, `\qecho`, `\warn` | Print literal text to stdout (stderr for `\warn`). Use `-n` to omit the newline. No variable or shell expansion. |
+| `\a`, `\t [on\|off]`, `\f text`, `\C text` | Toggle unaligned output, toggle tuples only, set the field separator or set a title. Use `\C` to clear it. |
+| `\pset` | List settings. Set `format` (aligned or unaligned), `fieldsep`, `title`, `null`, `tuples_only`, `expanded` or `footer`. Boolean settings accept on/off or toggle. Aligned uses the usual streaming tab format. Footer controls unaligned row counts. Other formats and options are refused. |
 | `\conninfo` | Print the environment, user, endpoint and database from the prompt. |
 | `\p`, `\print` | Show unfinished SQL with control characters escaped. |
 | `\r`, `\reset` | Discard unfinished SQL. |

@@ -217,6 +217,9 @@ func run() error {
 \dt \di \dv \dm \ds \dE  Tables, indexes, views, materialized views, sequences, foreign tables
 \dn \du \l (\list) \df \dx  Schemas, roles, databases, functions, extensions
 \dp (\z)  Privileges
+\h (\help) [topic]  SQL syntax     \copyright  PostgreSQL license
+\a \t \f \C \pset  Output format, tuples, separator, title and settings
+\echo \qecho \warn  Print messages
 \conninfo  Show the connection
 \p or \print  Show unfinished SQL
 \r or \reset  Clear unfinished SQL
@@ -229,6 +232,9 @@ func run() error {
 			case "\\errverbose":
 				fmt.Fprintln(os.Stderr, lastError)
 			default:
+				if output.local(args[0], strings.TrimSpace(s[len(args[0]):])) {
+					continue
+				}
 				if (args[0] == "\\x" || args[0] == "\\timing") && (len(args) == 1 || len(args) == 2 && (args[1] == "on" || args[1] == "off")) {
 					setting, name := &output.expanded, "Expanded display"
 					if args[0] == "\\timing" {
@@ -343,6 +349,9 @@ func execute(db *pgconn.PgConn, sql string, params [][]byte, output outputOption
 		out.WriteString(text)
 	}
 	fields := result.FieldDescriptions()
+	if !hidden && !output.tuples && len(fields) > 0 && output.title != "" {
+		fmt.Fprintln(out, output.title)
+	}
 	if !hidden && !output.tuples && !output.expanded && len(fields) > 0 {
 		for i, f := range fields {
 			field(i, f.Name)
@@ -370,8 +379,8 @@ func execute(db *pgconn.PgConn, sql string, params [][]byte, output outputOption
 				out.WriteString(" | ")
 				i = 0
 			}
-			if cell == nil && !output.unaligned {
-				field(i, "<NULL>")
+			if cell == nil {
+				field(i, output.nullText())
 			} else {
 				field(i, string(cell))
 			}
@@ -390,7 +399,7 @@ func execute(db *pgconn.PgConn, sql string, params [][]byte, output outputOption
 	}
 	// A SELECT can return rows without columns.
 	if !hidden && output.unaligned && (len(fields) > 0 || tag.Select()) {
-		if !output.tuples {
+		if !output.tuples && !output.noFooter {
 			if len(fields) == 0 {
 				fmt.Println()
 			}

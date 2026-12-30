@@ -1,4 +1,5 @@
 mod catalog;
+mod local;
 mod options;
 mod pgpass;
 mod scan;
@@ -121,6 +122,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 \dt \di \dv \dm \ds \dE  Tables, indexes, views, materialized views, sequences, foreign tables
 \dn \du \l (\list) \df \dx  Schemas, roles, databases, functions, extensions
 \dp (\z)  Privileges
+\h (\help) [topic]  SQL syntax     \copyright  PostgreSQL license
+\a \t \f \C \pset  Output format, tuples, separator, title and settings
+\echo \qecho \warn  Print messages
 \conninfo  Show the connection
 \p or \print  Show unfinished SQL
 \r or \reset  Clear unfinished SQL
@@ -133,6 +137,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "\\errverbose" => db.show_error(),
                 _ => {
                     let args: Vec<_> = command.split_whitespace().collect();
+                    if db.output.local(args[0], command[args[0].len()..].trim()) {
+                        continue;
+                    }
                     match args.as_slice() {
                         ["\\x" | "\\timing"] | ["\\x" | "\\timing", "on" | "off"] => {
                             let (setting, name) = if args[0] == "\\x" {

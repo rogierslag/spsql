@@ -1,0 +1,48 @@
+ALTER TABLE name action [, ...]
+ALTER object_type name action
+ANALYZE [table]
+ANALYSE [table]
+BEGIN
+CALL procedure ( [arguments] )
+CLOSE cursor
+CLUSTER table [USING index]
+COMMENT ON object_type name IS string
+COMMIT
+CREATE TABLE name ( column type [, ...] )
+CREATE VIEW name AS query
+CREATE object_type name ...
+DEALLOCATE name
+DECLARE cursor CURSOR FOR query
+DELETE FROM table [WHERE condition] [RETURNING ...]
+DO dollar_quoted_body
+DROP object_type [IF EXISTS] name
+EXECUTE name [(arguments)]
+EXPLAIN [ANALYZE] statement
+FETCH [direction] FROM cursor
+GRANT privileges ON object TO role
+IMPORT FOREIGN SCHEMA remote FROM SERVER server INTO local_schema
+INSERT INTO table [(columns)] VALUES (expressions) [RETURNING ...]
+LISTEN channel
+LOCK TABLE table [IN mode MODE]
+MERGE INTO target USING source ON condition WHEN MATCHED THEN action
+MOVE [direction] FROM cursor
+NOTIFY channel [, payload]
+PREPARE name AS statement
+REFRESH MATERIALIZED VIEW name
+REINDEX TABLE name
+RELEASE SAVEPOINT name
+RESET parameter
+REVOKE privileges ON object FROM role
+ROLLBACK
+ROLLBACK TO SAVEPOINT name
+SAVEPOINT name
+SECURITY LABEL ON object_type name IS string
+SELECT expressions [FROM table] [WHERE condition] [ORDER BY expressions] [LIMIT count]
+SET [LOCAL] parameter TO value
+SHOW parameter
+TABLE name [LIMIT count]
+TRUNCATE TABLE name
+UNLISTEN channel
+UPDATE table SET column = expression [WHERE condition] [RETURNING ...]
+VALUES (expressions) [, ...]
+WITH name AS (query) SELECT expressions FROM name

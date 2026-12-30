@@ -70,7 +70,7 @@ func (output *outputOptions) connectionArgs(args []string, commands *[]string) (
 				return "", errors.New("invalid port")
 			}
 		}
-		if param.name == "dbname" && (strings.Contains(value, "=") || strings.HasPrefix(value, "postgresql://") || strings.HasPrefix(value, "postgres://")) {
+		if param.name == "dbname" && isDSN(value) {
 			dsn = value
 			continue
 		}
@@ -126,4 +126,32 @@ func withDefaults(dsn string, defaults map[string]string) string {
 		params = append(params, query)
 	}
 	return base + "?" + strings.Join(params, "&")
+}
+
+func isDSN(value string) bool {
+	return strings.Contains(value, "=") || strings.HasPrefix(value, "postgresql://") || strings.HasPrefix(value, "postgres://")
+}
+
+// Keep the original settings across database-only switches. pgx resolves the
+// last dbname before looking up credentials for the new database.
+func switchDSN(base, target string) string {
+	if isDSN(target) {
+		return target
+	}
+	if strings.HasPrefix(base, "postgresql://") || strings.HasPrefix(base, "postgres://") {
+		uri, query, _ := strings.Cut(base, "?")
+		if query != "" {
+			query += "&"
+		}
+		return uri + "?" + query + "dbname=" + strings.ReplaceAll(url.QueryEscape(target), "+", "%20")
+	}
+	return base + " " + withDefaults("", map[string]string{"dbname": target})
+}
+
+func connectCommand(line string) (string, bool) {
+	fields := strings.Fields(line)
+	if len(fields) == 0 || (fields[0] != "\\c" && fields[0] != "\\connect") {
+		return "", false
+	}
+	return strings.TrimSpace(strings.TrimSpace(line)[len(fields[0]):]), true
 }

@@ -12,11 +12,17 @@ use std::{
     fs::File,
     io::{self, IsTerminal, Read, Write},
 };
+fn connect_command(line: &str) -> Option<&str> {
+    let line = line.trim();
+    let cmd = line.split_whitespace().next()?;
+    matches!(cmd, "\\c" | "\\connect").then(|| line[cmd.len()..].trim())
+}
+
 fn read(editor: &mut DefaultEditor, prompt: &str) -> Result<Option<String>, ReadlineError> {
     if io::stdin().is_terminal() {
         return match editor.readline(prompt) {
             Ok(line) => {
-                if prompt.ends_with("> ") {
+                if prompt.ends_with("> ") && connect_command(&line).is_none() {
                     editor.add_history_entry(line.as_str())?;
                 }
                 Ok(Some(line))
@@ -52,7 +58,7 @@ fn main() {
 }
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let Some(options::Invocation {
-        config,
+        mut settings,
         output,
         commands,
     }) = options::parse()?
@@ -61,7 +67,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut editor = DefaultEditor::new()?;
     let quiet = output.quiet;
-    let mut db = db::Connection::open(config, output)?;
+    let mut db = db::Connection::open(settings.resolve(None)?, output)?;
     let command_mode = !commands.is_empty();
     let mut commands = commands.into_iter();
     let interactive = !command_mode && io::stdin().is_terminal();
@@ -101,6 +107,40 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let meta = !command_mode && !scanner.open() && command.starts_with('\\');
         let catalog = if meta { catalog::query(command) } else { None };
         if meta && catalog.is_none() {
+            if let Some(target) = connect_command(command) {
+                let problem = if state != "LOCKED" || !pending.is_empty() {
+                    "Switching requires LOCKED and an empty query buffer."
+                } else if target.is_empty()
+                    || target == "-"
+                    || target.contains(['`', '|', '\r', '\n'])
+                {
+                    "Specify a database name or connection string."
+                } else {
+                    let replacement =
+                        options::is_dsn(target).then(|| options::Settings::from_dsn(target));
+                    let config = match &replacement {
+                        Some(new) => new.resolve(None),
+                        None => settings.resolve(Some(target)),
+                    };
+                    if let Ok(config) = config
+                        && db.switch(config).is_ok()
+                    {
+                        if let Some(new) = replacement {
+                            settings = new
+                        }
+                        if !quiet {
+                            println!("{} [LOCKED]", db.label)
+                        }
+                        continue;
+                    }
+                    "Could not connect to the requested database."
+                };
+                if !interactive {
+                    return Err(problem.into());
+                }
+                eprintln!("{problem} Connection unchanged.");
+                continue;
+            }
             match command {
                 "\\q" | "\\quit" => break,
                 "\\r" | "\\reset" => {
@@ -136,6 +176,7 @@ Append S for system objects, + for details, x for one expanded result
 \h (\help) [topic]  SQL syntax     \copyright  PostgreSQL license
 \a \t \f \C \pset  Output format, tuples, separator, title and settings
 \echo \qecho \warn  Print messages
+\c or \connect database  Switch while LOCKED with an empty buffer
 \conninfo  Show the connection
 \p or \print  Show unfinished SQL
 \r or \reset  Clear unfinished SQL

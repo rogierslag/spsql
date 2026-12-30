@@ -221,6 +221,63 @@ ROLLBACK;
     assert result.stderr.count("Unsupported command") == 2, result
 
 
+def check_switch(binary):
+    root = Path(os.environ["PGHOST"])
+    service = root / "switch.conf"
+    service.write_text("[other]\ndbname=space db\n")
+
+    def run(script, *args):
+        return sp.run([binary, "-qAt", *args], input=script, text=True, capture_output=True,
+                      env=dict(os.environ, PGSERVICEFILE=str(service)), timeout=10)
+
+    result = run(r"""\c space db
+\conninfo
+BEGIN;
+SELECT current_database();
+ROLLBACK;
+\connect postgresql:///spsql_test
+BEGIN;
+SELECT current_database();
+ROLLBACK;
+\c spsql_tester
+BEGIN;
+SELECT current_database();
+ROLLBACK;
+\connect service=other
+BEGIN;
+SELECT current_database();
+ROLLBACK;
+\c spsql_test
+BEGIN;
+SELECT current_database();
+ROLLBACK;
+""", "-d", "spsql_test")
+    assert result.returncode == 0, result
+    label, *rows = result.stdout.splitlines()
+    assert label.endswith("/space db"), label
+    assert rows == ["space db", "spsql_test", "spsql_tester", "space db", "spsql_test"], rows
+
+    # Start on a socket, then use a service with TLS and a database-specific password file.
+    service.write_text(f"[remote]\nhost=localhost\nsslmode=verify-full\nsslrootcert={root}/ca.crt\n"
+                       f"passfile={root}/custom passfile\ndbname=space db\n")
+    result = run("\\connect service=remote\nBEGIN;\nSELECT current_database();\nROLLBACK;\n"
+                 "\\c spsql_test\nBEGIN;\nSELECT 101;\nROLLBACK;\n")
+    assert result.returncode and result.stdout == "space db\n", result
+    assert "Could not connect" in result.stderr, result
+
+    # A refused switch must stop a script before the next write on the old connection.
+    for command in [r"\c", r"\connect -", r"\c missing_database", r"\c service=unknown",
+                    r"\c |program", "SELECT 12\n\\c space db", "BEGIN;\n\\connect space db",
+                    "BEGIN;\nSELECT 1/0;\n\\c space db"]:
+        result = run(command + "\nBEGIN;\nSELECT nextval('service_probe');\nROLLBACK;\n")
+        assert result.returncode and not result.stdout, result
+        assert query("SELECT is_called FROM service_probe") == "f"
+
+    result = run("BEGIN;\nSELECT 1/0;\nROLLBACK;\n\\c space db\n\\errverbose\nSELECT 42;\n")
+    assert result.returncode and "No previous error." in result.stderr, result
+    assert "Use BEGIN" in result.stderr and not result.stdout, result
+
+
 def check_interactive(binary):
     def run(script):
         return sp.run([binary, "-q"], input=script, text=True, capture_output=True, timeout=8)
@@ -516,6 +573,7 @@ for language in ["go", "rust"]:
     check_service_failure(binary)
     check_password_failure(binary)
     check_catalog(binary)
+    check_switch(binary)
     check_interactive(binary)
     check(binary)
     check_commands(binary)

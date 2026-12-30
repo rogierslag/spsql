@@ -57,8 +57,7 @@ func run() error {
 		}
 		return err
 	}
-	defer db.Close(ctx)
-	info := db.ConnectionInfo()
+	defer func() { db.Close(ctx) }()
 	var read func(string) (string, error)
 	commandMode := len(commands) > 0
 	terminalInput := readline.IsTerminal(int(os.Stdin.Fd()))
@@ -75,7 +74,12 @@ func run() error {
 			terminal.SetPrompt(prompt)
 			line, e := terminal.Readline()
 			if e == nil && strings.HasSuffix(prompt, "> ") && line != "" {
-				terminal.SaveHistory(line)
+				if _, connect := connectCommand(line); connect {
+					// Discard the editor's temporary copy too.
+					terminal.SaveHistory("")
+				} else {
+					terminal.SaveHistory(line)
+				}
 			}
 			return line, e
 		}
@@ -98,7 +102,11 @@ func run() error {
 	if environment == "" {
 		environment = "UNLABELLED"
 	}
-	label := safe(fmt.Sprintf("[%s] %s@%s/%s", environment, info.User, db.Conn().RemoteAddr(), info.Database))
+	connectionLabel := func() string {
+		info := db.ConnectionInfo()
+		return safe(fmt.Sprintf("[%s] %s@%s/%s", environment, info.User, db.Conn().RemoteAddr(), info.Database))
+	}
+	label := connectionLabel()
 	if !output.quiet && !commandMode {
 		fmt.Println("Use BEGIN; to start, end SQL statements with ; and quit with \\q.")
 	}
@@ -196,6 +204,39 @@ func run() error {
 			catalog = catalogQuery(s)
 		}
 		if meta && catalog == nil {
+			if target, connect := connectCommand(s); connect {
+				var problem string
+				switch {
+				case state != "LOCKED" || pending.Len() != 0:
+					problem = "Switching requires LOCKED and an empty query buffer."
+				case target == "" || target == "-" || strings.ContainsAny(target, "`|\r\n"):
+					problem = "Specify a database name or connection string."
+				default:
+					next, err := pgconn.Connect2(ctx, switchDSN(dsn, target), pgconn.ConnectOptions2{})
+					if err == nil && next.TxStatus() == 'I' && next.ParameterStatus("standard_conforming_strings") == "on" && next.ParameterStatus("client_encoding") == "UTF8" {
+						db.Close(ctx)
+						db = next
+						if isDSN(target) {
+							dsn = target
+						}
+						label = connectionLabel()
+						lastError = "No previous error."
+						if !output.quiet {
+							fmt.Println(label, "[LOCKED]")
+						}
+						continue
+					}
+					if next != nil {
+						next.Close(ctx)
+					}
+					problem = "Could not connect to the requested database."
+				}
+				if !interactive {
+					return errors.New(problem)
+				}
+				fmt.Fprintln(os.Stderr, problem, "Connection unchanged.")
+				continue
+			}
 			args := strings.Fields(s)
 			switch s {
 			case "\\q", "\\quit":
@@ -231,6 +272,7 @@ Append S for system objects, + for details, x for one expanded result
 \h (\help) [topic]  SQL syntax     \copyright  PostgreSQL license
 \a \t \f \C \pset  Output format, tuples, separator, title and settings
 \echo \qecho \warn  Print messages
+\c or \connect database  Switch while LOCKED with an empty buffer
 \conninfo  Show the connection
 \p or \print  Show unfinished SQL
 \r or \reset  Clear unfinished SQL

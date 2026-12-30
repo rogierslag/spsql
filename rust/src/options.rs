@@ -8,6 +8,8 @@ use std::{
 
 pub struct Output {
     pub quiet: bool,
+    pub expanded: bool,
+    pub timing: bool,
     pub hide_limits: bool,
     pub tuples: bool,
     pub unaligned: bool,
@@ -126,6 +128,8 @@ pub fn parse() -> Result<Option<Invocation>, String> {
     let quiet = m.opt_present("quiet");
     let output = Output {
         quiet,
+        expanded: false,
+        timing: false,
         hide_limits: quiet || !commands.is_empty(),
         tuples: m.opt_present("tuples-only"),
         unaligned,

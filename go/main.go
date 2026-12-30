@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/chzyer/readline"
@@ -114,10 +115,15 @@ func run() error {
 		return nil
 	}
 	var tags []string
+	lastError := "No previous error."
 	var omitted int
 	exec := func(sql string) error {
 		var tag string
+		start := time.Now()
 		err := execute(db, sql, output, &tag)
+		if output.timing && sql != transactionLimits {
+			fmt.Printf("Time: %.3f ms\n", time.Since(start).Seconds()*1000)
+		}
 		if db.TxStatus() == 'I' {
 			tags, omitted = nil, 0
 		} else if err == nil && sql != "BEGIN" && sql != transactionLimits {
@@ -133,6 +139,12 @@ func run() error {
 				return fmt.Errorf("session stopped, verify any pending commit: %w", err)
 			}
 			failed = true
+			lastError = safe(pgErr.Error())
+			for _, f := range []struct{ key, value string }{{"DETAIL", pgErr.Detail}, {"HINT", pgErr.Hint}, {"CONTEXT", pgErr.Where}, {"ROUTINE", pgErr.Routine}} {
+				if f.value != "" {
+					lastError += "\n" + f.key + ": " + safe(f.value)
+				}
+			}
 			fmt.Fprintln(os.Stderr, safe(err.Error()))
 		}
 		return nil
@@ -169,19 +181,56 @@ func run() error {
 			if e != nil {
 				return e
 			}
-			s := strings.TrimSpace(line)
-			if !scan.open() && s == "\\q" {
-				return finish()
-			}
-			if !scan.open() && s == "\\r" {
-				pending.Reset()
-				scan = scanner{}
-				continue
-			}
 		}
 		line = strings.TrimSuffix(line, "\n") + "\n"
 		if !utf8.ValidString(line) || strings.IndexByte(line, 0) >= 0 {
 			return errors.New("invalid SQL input")
+		}
+		if s := strings.TrimSpace(line); !commandMode && !scan.open() && strings.HasPrefix(s, "\\") {
+			args := strings.Fields(s)
+			switch s {
+			case "\\q", "\\quit":
+				return finish()
+			case "\\r", "\\reset":
+				pending.Reset()
+				scan = scanner{}
+			case "\\p", "\\print":
+				if pending.Len() == 0 {
+					fmt.Println("Query buffer is empty.")
+				} else {
+					for _, part := range strings.Split(strings.TrimSuffix(pending.String(), "\n"), "\n") {
+						fmt.Println(safe(part))
+					}
+				}
+			case "\\?":
+				fmt.Println(`\?  Show commands
+\conninfo  Show the connection
+\p or \print  Show unfinished SQL
+\r or \reset  Clear unfinished SQL
+\x [on|off]  Toggle expanded output
+\timing [on|off]  Toggle query timing
+\errverbose  Show the last server error
+\q or \quit  Disconnect`)
+			case "\\conninfo":
+				fmt.Println(label)
+			case "\\errverbose":
+				fmt.Fprintln(os.Stderr, lastError)
+			default:
+				if (args[0] == "\\x" || args[0] == "\\timing") && (len(args) == 1 || len(args) == 2 && (args[1] == "on" || args[1] == "off")) {
+					setting, name := &output.expanded, "Expanded display"
+					if args[0] == "\\timing" {
+						setting, name = &output.timing, "Timing"
+					}
+					*setting = len(args) == 1 && !*setting || len(args) == 2 && args[1] == "on"
+					if !output.quiet {
+						fmt.Printf("%s is %s.\n", name, map[bool]string{true: "on", false: "off"}[*setting])
+					}
+				} else {
+					failed = true
+					fmt.Fprintln(os.Stderr, "Refused. Unsupported command or arguments. Use \\? for help.")
+				}
+			}
+			continue
 		}
 		pending.WriteString(line)
 		complete := scan.feed(line)
@@ -276,7 +325,7 @@ func execute(db *pgconn.PgConn, sql string, output outputOptions, commandTag *st
 		out.WriteString(text)
 	}
 	fields := result.FieldDescriptions()
-	if !hidden && !output.tuples && len(fields) > 0 {
+	if !hidden && !output.tuples && !output.expanded && len(fields) > 0 {
 		for i, f := range fields {
 			field(i, f.Name)
 		}
@@ -291,7 +340,18 @@ func execute(db *pgconn.PgConn, sql string, output outputOptions, commandTag *st
 		if output.unaligned && len(fields) == 0 {
 			continue
 		}
+		if output.expanded && !output.tuples {
+			fmt.Fprintf(out, "-[ RECORD %d ]-\n", rows)
+		}
 		for i, cell := range result.Values() {
+			if output.expanded {
+				if i > 0 {
+					out.WriteByte('\n')
+				}
+				field(0, fields[i].Name)
+				out.WriteString(" | ")
+				i = 0
+			}
 			if cell == nil && !output.unaligned {
 				field(i, "<NULL>")
 			} else {

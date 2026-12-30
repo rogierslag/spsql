@@ -81,7 +81,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 "... ".into()
             };
-            let line = match read(&mut editor, &prompt) {
+            match read(&mut editor, &prompt) {
                 Ok(Some(line)) => line,
                 Ok(None) => break,
                 Err(ReadlineError::Interrupted) => {
@@ -90,22 +90,64 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     continue;
                 }
                 Err(err) => return Err(err.into()),
-            };
-            if !scanner.open() {
-                match line.trim() {
-                    "\\q" => break,
-                    "\\r" => {
-                        pending.clear();
-                        scanner = Scanner::default();
-                        continue;
-                    }
-                    _ => (),
-                }
             }
-            line
         };
         if line.contains('\0') {
             return Err("invalid SQL input".into());
+        }
+        let command = line.trim();
+        if !command_mode && !scanner.open() && command.starts_with('\\') {
+            match command {
+                "\\q" | "\\quit" => break,
+                "\\r" | "\\reset" => {
+                    pending.clear();
+                    scanner = Scanner::default();
+                }
+                "\\p" | "\\print" => {
+                    if pending.is_empty() {
+                        println!("Query buffer is empty.")
+                    } else {
+                        for part in pending.lines() {
+                            println!("{}", part.escape_debug())
+                        }
+                    }
+                }
+                "\\?" => println!(
+                    r"\?  Show commands
+\conninfo  Show the connection
+\p or \print  Show unfinished SQL
+\r or \reset  Clear unfinished SQL
+\x [on|off]  Toggle expanded output
+\timing [on|off]  Toggle query timing
+\errverbose  Show the last server error
+\q or \quit  Disconnect"
+                ),
+                "\\conninfo" => println!("{}", db.label),
+                "\\errverbose" => db.show_error(),
+                _ => {
+                    let args: Vec<_> = command.split_whitespace().collect();
+                    match args.as_slice() {
+                        ["\\x" | "\\timing"] | ["\\x" | "\\timing", "on" | "off"] => {
+                            let (setting, name) = if args[0] == "\\x" {
+                                (&mut db.output.expanded, "Expanded display")
+                            } else {
+                                (&mut db.output.timing, "Timing")
+                            };
+                            *setting = args.get(1).map_or(!*setting, |arg| *arg == "on");
+                            if !quiet {
+                                println!("{name} is {}.", if *setting { "on" } else { "off" })
+                            }
+                        }
+                        _ => {
+                            db.failed = true;
+                            eprintln!(
+                                "Refused. Unsupported command or arguments. Use \\? for help."
+                            )
+                        }
+                    }
+                }
+            }
+            continue;
         }
         let start = pending.len();
         pending.push_str(&line);

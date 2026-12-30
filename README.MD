@@ -148,15 +148,21 @@ Pull requests run dependency review, `govulncheck`, `cargo audit` and Gitleaks w
 
 ## Download a build
 
-Open a successful [GitHub Actions run](https://github.com/rogierslag/spsql/actions/workflows/ci.yml) and download the artifact for your platform. Linux amd64, Linux arm64 and macOS arm64 each include a Go archive, a Rust archive and SHA256SUMS. Linux binaries are static. The macOS binaries use system libraries. Neither client requires libpq or libedit.
+Download the Go or Rust archive for your platform and `SHA256SUMS` from the [latest release](https://github.com/rogierslag/spsql/releases/latest). The Linux amd64 and arm64 binaries are static. The macOS arm64 binaries use system libraries. Neither client requires libpq or libedit.
 
-After extracting the Linux amd64 artifact, for example, run
+For example, to verify and run the Rust client on Linux amd64, run
 
 ```sh
-shasum -a 256 -c SHA256SUMS
+grep -F ' ./spsql-rust-linux-amd64.tar.gz' SHA256SUMS | shasum -a 256 -c
 tar -xzf spsql-rust-linux-amd64.tar.gz
 ./spsql-rust --help
 ```
+
+For unreleased builds, download the artifact for your platform from a successful [GitHub Actions run](https://github.com/rogierslag/spsql/actions/workflows/ci.yml).
+
+## Publish a release
+
+Push a tag in the form `vMAJOR.MINOR.PATCH`, for example `v0.2.0`. Once all three platforms pass CI, GitHub Actions publishes the six tested archives and a single `SHA256SUMS` file on GitHub Releases.
 
 ## Build and test
 

@@ -125,16 +125,21 @@ func run() error {
 	var tags []string
 	lastError := "No previous error."
 	var omitted int
-	exec := func(sql string, params [][]byte, output outputOptions) error {
+	exec := func(sql string, params [][]byte, output outputOptions, describe bool) error {
 		var tag string
 		start := time.Now()
-		err := execute(db, sql, params, output, &tag)
+		var err error
+		if describe {
+			err = describeQuery(db, sql, output)
+		} else {
+			err = execute(db, sql, params, output, &tag)
+		}
 		if output.timing && sql != transactionLimits {
 			fmt.Printf("Time: %.3f ms\n", time.Since(start).Seconds()*1000)
 		}
 		if db.TxStatus() == 'I' {
 			tags, omitted = nil, 0
-		} else if err == nil && sql != "BEGIN" && sql != transactionLimits {
+		} else if !describe && err == nil && sql != "BEGIN" && sql != transactionLimits {
 			if len(tags) == 20 {
 				tags = tags[1:]
 				omitted++
@@ -203,7 +208,7 @@ func run() error {
 		if meta {
 			catalog = catalogQuery(s)
 		}
-		if meta && catalog == nil {
+		if meta && catalog == nil && s != "\\g" && s != "\\gx" && s != "\\gdesc" {
 			if target, connect := connectCommand(s); connect {
 				var problem string
 				switch {
@@ -254,6 +259,9 @@ func run() error {
 				}
 			case "\\?":
 				fmt.Println(`\?  Show commands
+\g  Execute the query buffer
+\gx  Execute the query buffer with expanded output once
+\gdesc  Describe result columns without executing the query
 Append S for system objects, + for details, x for one expanded result
 \d [pattern]  List relations or describe matches
 \dt \di \dv \dm \ds \dE  Tables, indexes, views, materialized views, sequences, foreign tables
@@ -304,6 +312,7 @@ Append S for system objects, + for details, x for one expanded result
 			}
 			continue
 		}
+		describe := false
 		format := output
 		if catalog != nil {
 			sql, params = catalog.sql, catalog.params
@@ -311,8 +320,30 @@ Append S for system objects, + for details, x for one expanded result
 			// Leave unfinished input alone and use the normal SQL guard below.
 			current.feed(sql)
 		} else {
-			pending.WriteString(line)
-			complete := scan.feed(line)
+			complete, end := scan.scanLine(line, !commandMode)
+			pending.WriteString(line[:end])
+			if end < len(line) {
+				switch strings.TrimSpace(line[end:]) {
+				case "\\g":
+				case "\\gx":
+					format.expanded = true
+				case "\\gdesc":
+					describe = true
+				default:
+					failed = true
+					fmt.Fprintln(os.Stderr, "Refused. Unsupported command or arguments. Use \\? for help.")
+					pending.Reset()
+					scan = scanner{}
+					continue
+				}
+				if scan.first == "" {
+					failed = true
+					fmt.Fprintln(os.Stderr, "Query buffer is empty.")
+					pending.Reset()
+					scan = scanner{}
+					continue
+				}
+			}
 			if commandMode && (scan.open() || scan.first == "") {
 				return errors.New("empty or incomplete SQL command")
 			}
@@ -330,19 +361,19 @@ Append S for system objects, + for details, x for one expanded result
 		command := current.command()
 		switch {
 		case state == "LOCKED":
-			if command != "BEGIN" {
+			if describe || command != "BEGIN" {
 				failed = true
 				fmt.Fprintln(os.Stderr, "Refused. Use BEGIN; first.")
 				continue
 			}
 			sql = "BEGIN"
-		case command == "ROLLBACK":
+		case !describe && command == "ROLLBACK":
 			sql = "ROLLBACK"
 		case state == "FAILED":
 			failed = true
 			fmt.Fprintln(os.Stderr, "Refused. Use ROLLBACK; first.")
 			continue
-		case command == "COMMIT":
+		case !describe && command == "COMMIT":
 			// Command tags contain counts without retaining SQL or literal values.
 			var review strings.Builder
 			fmt.Fprintf(&review, "Commit on %s\nExecuted statements (including any rolled back to savepoints)\n", label)
@@ -374,11 +405,11 @@ Append S for system objects, + for details, x for one expanded result
 				continue
 			}
 		}
-		if err := exec(sql, params, format); err != nil {
+		if err := exec(sql, params, format, describe); err != nil {
 			return err
 		}
 		if sql == "BEGIN" && db.TxStatus() == 'T' {
-			if err := exec(transactionLimits, nil, output); err != nil {
+			if err := exec(transactionLimits, nil, output, false); err != nil {
 				return err
 			}
 		}
@@ -469,4 +500,27 @@ func execute(db *pgconn.PgConn, sql string, params [][]byte, output outputOption
 		fmt.Println(tag.String())
 	}
 	return nil
+}
+
+func describeQuery(db *pgconn.PgConn, sql string, output outputOptions) error {
+	desc, err := db.Prepare(context.Background(), "", sql, nil)
+	if err != nil {
+		return err
+	}
+	if db.TxStatus() != 'T' {
+		return errors.New("unexpected transaction state after Describe")
+	}
+	if len(desc.Fields) == 0 {
+		fmt.Println("The command has no result columns.")
+		return nil
+	}
+	// Only numeric metadata goes into SQL. Column names are user input.
+	values := make([]string, len(desc.Fields))
+	params := make([][]byte, len(desc.Fields))
+	for i, field := range desc.Fields {
+		values[i] = fmt.Sprintf("(%d, $%d::text, %d::oid, %d)", i, i+1, field.DataTypeOID, field.TypeModifier)
+		params[i] = []byte(field.Name)
+	}
+	var tag string
+	return execute(db, `SELECT name AS "Column", pg_catalog.format_type(oid, modifier) AS "Type" FROM (VALUES `+strings.Join(values, ",")+`) AS f(pos,name,oid,modifier) ORDER BY pos`, params, output, &tag)
 }

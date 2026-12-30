@@ -35,6 +35,11 @@ func ident(c byte) bool { return letter(c) || c >= '0' && c <= '9' }
 
 // line includes a trailing newline, so a backslash can escape it.
 func (s *scanner) feed(line string) bool {
+	complete, _ := s.scanLine(line, false)
+	return complete
+}
+
+func (s *scanner) scanLine(line string, interactive bool) (bool, int) {
 	for i := 0; i < len(line); {
 		c := line[i]
 		var next byte
@@ -56,7 +61,7 @@ func (s *scanner) feed(line string) bool {
 		case s.dollar != "":
 			n := strings.Index(line[i:], s.dollar)
 			if n < 0 {
-				return false
+				return false, len(line)
 			}
 			i += n + len(s.dollar)
 			s.dollar = ""
@@ -83,6 +88,8 @@ func (s *scanner) feed(line string) bool {
 			i += 2
 		case strings.IndexByte(" \t\r\n\f\v", c) >= 0:
 			i++
+		case interactive && c == '\\':
+			return true, i
 		case c == ';':
 			if s.ended {
 				s.token(";")
@@ -121,7 +128,7 @@ func (s *scanner) feed(line string) bool {
 			i++
 		}
 	}
-	return s.ended && !s.open()
+	return s.ended && !s.open(), len(line)
 }
 
 func (s scanner) command() string {

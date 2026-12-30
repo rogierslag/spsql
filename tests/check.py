@@ -22,6 +22,70 @@ def read_until(p, suffix):
     return data.decode()
 
 
+def check_query_buffer(binary):
+    def run(script):
+        return sp.run([binary, "-qAt"], input=script, text=True, capture_output=True, timeout=10)
+
+    script = r"""BEGIN;
+SELECT 40
++ 2
+\g
+SELECT 1 AS a, 2 AS b \gx
+SELECT 3, 4 \g
+INSERT INTO checks VALUES (17) RETURNING i
+\gdesc
+SELECT 1::numeric(8,2) AS "x';", 'hi' AS label \gdesc
+SELECT count(*) FROM checks;
+ROLLBACK;
+"""
+    expected = sp.check_output(["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"], input=script, text=True)
+    result = run(script)
+    assert result.returncode == 0, result
+    assert result.stdout.replace(" | ", "|") == expected, (result, expected)
+    assert expected.endswith("0\n")
+
+    result = run(r"""BEGIN \g
+SELECT '\g', $$\gx$$, 1 AS "\gdesc" /* \gx */ -- \g
+\g
+UPDATE checks SET i = 42 \gdesc
+ROLLBACK \gx
+""")
+    assert result.returncode == 0 and result.stdout == "\\g|\\gx|1\nThe command has no result columns.\n", result
+
+    log = Path(os.environ["PGHOST"]) / "log"
+    start = log.stat().st_size
+    result = run(r"""SELECT 1 \g
+BEGIN;
+SET LOCAL log_statement = 'all';
+INSERT INTO checks VALUES (91) \g
+\g
+\gx
+\gdesc
+SELECT 'forbidden_file' \g /dev/null
+SELECT 'forbidden_pipe' \gx |cat
+SELECT 'forbidden_arg' \gdesc foo
+END \g
+COMMIT AND CHAIN \gx
+COMMIT \gdesc
+SELECT count(*) FROM checks;
+COMMIT \g
+cancel
+ROLLBACK;
+""")
+    assert result.returncode and result.stdout == "1\n", result
+    assert result.stderr.count("Query buffer is empty") == 3, result
+    assert "Use BEGIN" in result.stderr and "Commit cancelled" in result.stderr, result
+    assert result.stderr.count("Unsupported command") == 3, result
+    assert result.stderr.count("Unsupported statement") == 3, result
+    statements = log.read_bytes()[start:]
+    assert statements.count(b"INSERT INTO checks VALUES (91)") == 1 and b"forbidden_" not in statements, statements
+    assert query("SELECT count(*) FROM checks") == "0"
+
+    for command in [r"\g", r"\gx", r"\gdesc"]:
+        result = run(f"BEGIN;\nSELECT 1; SELECT 2 {command}\nSELECT 3 \\gdesc\n\\dt\nROLLBACK;\n")
+        assert result.returncode and not result.stdout and result.stderr.count("Use ROLLBACK") == 2, result
+
+
 def check_catalog(binary):
     def run(script):
         return sp.run([binary, "-qAt"], input=script, text=True, capture_output=True, timeout=10)
@@ -572,6 +636,7 @@ for language in ["go", "rust"]:
     binary = Path(__file__).resolve().parents[1] / "bin" / ("spsql-" + language)
     check_service_failure(binary)
     check_password_failure(binary)
+    check_query_buffer(binary)
     check_catalog(binary)
     check_switch(binary)
     check_interactive(binary)

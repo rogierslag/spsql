@@ -162,24 +162,29 @@ impl Wire {
         sql: &str,
         params: &[String],
         format: &crate::options::Output,
+        describe: bool,
     ) -> Result<Option<String>> {
         let mut buf = BytesMut::new();
         frontend::parse("", sql, [], &mut buf)?;
-        frontend::bind(
-            "",
-            "",
-            [],
-            params,
-            |value, buf| {
-                buf.extend_from_slice(value.as_bytes());
-                Ok(postgres_protocol::IsNull::No)
-            },
-            [],
-            &mut buf,
-        )
-        .map_err(|_| "could not encode Bind")?;
-        frontend::describe(b'P', "", &mut buf)?;
-        frontend::execute("", 0, &mut buf)?;
+        if describe {
+            frontend::describe(b'S', "", &mut buf)?;
+        } else {
+            frontend::bind(
+                "",
+                "",
+                [],
+                params,
+                |value, buf| {
+                    buf.extend_from_slice(value.as_bytes());
+                    Ok(postgres_protocol::IsNull::No)
+                },
+                [],
+                &mut buf,
+            )
+            .map_err(|_| "could not encode Bind")?;
+            frontend::describe(b'P', "", &mut buf)?;
+            frontend::execute("", 0, &mut buf)?;
+        }
         frontend::sync(&mut buf);
         self.socket.write_all(&buf)?;
         self.socket.flush()?;
@@ -188,6 +193,7 @@ impl Wire {
         let hidden = format.hide_limits && sql == crate::TRANSACTION_LIMITS;
         let mut rows = 0;
         let mut names = Vec::new();
+        let mut values = Vec::new();
         let mut has_fields = false;
         let field_text = |out: &mut dyn Write, text: &str| -> io::Result<()> {
             if format.raw {
@@ -205,6 +211,22 @@ impl Wire {
         };
         loop {
             match self.receive()? {
+                Message::ParameterDescription(_) if describe => (),
+                Message::NoData if describe => tag = Some(String::new()),
+                Message::RowDescription(row) if describe => {
+                    let mut fields = row.fields();
+                    while let Some(field) = fields.next()? {
+                        let i = names.len();
+                        names.push(field.name().to_owned());
+                        values.push(format!(
+                            "({i}, ${}::text, {}::oid, {})",
+                            i + 1,
+                            field.type_oid(),
+                            field.type_modifier()
+                        ));
+                    }
+                    tag = Some(String::new());
+                }
                 Message::RowDescription(row) => {
                     has_fields = true;
                     names.clear();
@@ -313,6 +335,21 @@ impl Wire {
                         _ => return Err("unknown transaction state".into()),
                     };
                     out.flush()?;
+                    if describe && tag.is_some() {
+                        if !matches!(self.status, TxStatus::InTx) {
+                            return Err("unexpected transaction state after Describe".into());
+                        }
+                        if values.is_empty() {
+                            writeln!(out, "The command has no result columns.")?;
+                        } else {
+                            drop(out);
+                            let query = format!(
+                                r#"SELECT name AS "Column", pg_catalog.format_type(oid, modifier) AS "Type" FROM (VALUES {}) AS f(pos,name,oid,modifier) ORDER BY pos"#,
+                                values.join(",")
+                            );
+                            return self.execute(&query, &names, format, false);
+                        }
+                    }
                     return Ok(tag);
                 }
                 Message::ParseComplete

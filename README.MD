@@ -37,7 +37,7 @@ Set `SPSQL_ENV=PRODUCTION` in the operator environment to label the prompt and c
 
 Before asking for confirmation, both clients print the last 20 successful PostgreSQL command tags to stderr. For example, `UPDATE 3` means the statement updated three rows. The review counts omitted statements and includes work later undone by savepoints. It shows execution history without copying SQL literals. It cannot tell you the net effect of triggers or functions.
 
-Use a backslash command on its own line at the prompt or on stdin. The `-c` option still takes SQL only.
+Use the following commands on their own line at the prompt or on stdin. The `-c` option still takes SQL only.
 
 | Command | What it does |
 | --- | --- |
@@ -55,6 +55,24 @@ Use a backslash command on its own line at the prompt or on stdin. The `-c` opti
 | `\q`, `\quit` | Disconnect. |
 
 These commands work in every transaction state. Unknown commands and unsupported arguments such as `\x auto` fail without sending SQL.
+
+### Execute or describe a query
+
+Use `\g` in place of a semicolon to run the current query. Use `\gx` to expand just that result. Both accept the same SQL as the semicolon form, including the confirmation step for `COMMIT`. You can put the command at the end of the SQL or on the next line.
+
+```sql
+BEGIN;
+SELECT 42 AS answer \g
+SELECT current_user, current_database()
+\gx
+CREATE TEMP TABLE demo (id int);
+INSERT INTO demo (id) VALUES (42) RETURNING id \gdesc
+ROLLBACK;
+```
+
+In an active transaction, `\gdesc` asks PostgreSQL for the column names and types without executing the statement. In this example it shows the type of `id` and inserts no rows. A server error still requires `ROLLBACK`. Both clients refuse to describe `BEGIN`, `COMMIT` and a full `ROLLBACK`.
+
+All three commands consume the current buffer. An empty buffer is an error and never repeats a previous query. Output goes to the terminal or stdout. Both clients refuse arguments, including formatting options, file names and pipes.
 
 ### Switch databases
 
@@ -146,7 +164,7 @@ Each BEGIN sets local limits of 5 seconds for lock acquisition, 60 seconds per s
 
 ## Input and output
 
-When typing or piping SQL, end each statement with a semicolon. Both clients recognise line comments, nested block comments, quoted identifiers, strings, escape strings and dollar-quoted bodies. For example, the semicolon in this comment is part of the comment. The client waits for the `WHERE` clause before sending the delete.
+When typing or piping SQL, end each statement with a semicolon, `\g` or `\gx`. Both clients recognise line comments, nested block comments, quoted identifiers, strings, escape strings and dollar-quoted bodies. For example, the semicolon in this comment is part of the comment. The client waits for the `WHERE` clause before sending the delete.
 
 ```sql
 DELETE FROM demo -- remove one record;

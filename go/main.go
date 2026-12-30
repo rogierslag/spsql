@@ -117,7 +117,7 @@ func run() error {
 	var tags []string
 	lastError := "No previous error."
 	var omitted int
-	exec := func(sql string, params [][]byte) error {
+	exec := func(sql string, params [][]byte, output outputOptions) error {
 		var tag string
 		start := time.Now()
 		err := execute(db, sql, params, output, &tag)
@@ -191,11 +191,11 @@ func run() error {
 		var current scanner
 		s := strings.TrimSpace(line)
 		meta := !commandMode && !scan.open() && strings.HasPrefix(s, "\\")
-		var catalog bool
+		var catalog *catalogRequest
 		if meta {
-			sql, params, catalog = catalogQuery(s)
+			catalog = catalogQuery(s)
 		}
-		if meta && !catalog {
+		if meta && catalog == nil {
 			args := strings.Fields(s)
 			switch s {
 			case "\\q", "\\quit":
@@ -213,6 +213,7 @@ func run() error {
 				}
 			case "\\?":
 				fmt.Println(`\?  Show commands
+Append S for system objects, + for details, x for one expanded result
 \d [pattern]  List relations or describe matches
 \dt \di \dv \dm \ds \dE  Tables, indexes, views, materialized views, sequences, foreign tables
 \dn \du \l (\list) \df \dx  Schemas, roles, databases, functions, extensions
@@ -261,7 +262,10 @@ func run() error {
 			}
 			continue
 		}
-		if catalog {
+		format := output
+		if catalog != nil {
+			sql, params = catalog.sql, catalog.params
+			format.expanded = format.expanded || catalog.expanded
 			// Leave unfinished input alone and use the normal SQL guard below.
 			current.feed(sql)
 		} else {
@@ -328,11 +332,11 @@ func run() error {
 				continue
 			}
 		}
-		if err := exec(sql, params); err != nil {
+		if err := exec(sql, params, format); err != nil {
 			return err
 		}
 		if sql == "BEGIN" && db.TxStatus() == 'T' {
-			if err := exec(transactionLimits, nil); err != nil {
+			if err := exec(transactionLimits, nil, output); err != nil {
 				return err
 			}
 		}

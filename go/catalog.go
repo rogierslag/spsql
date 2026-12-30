@@ -2,6 +2,7 @@ package main
 
 import (
 	"embed"
+	"strconv"
 	"strings"
 )
 
@@ -10,14 +11,55 @@ import (
 //go:embed catalog/*.sql
 var catalogFiles embed.FS
 
-func catalogQuery(line string) (string, [][]byte, bool) {
+type catalogRequest struct {
+	sql      string
+	params   [][]byte
+	expanded bool
+}
+
+func validFilters(filters, allowed string) bool {
+	for _, c := range filters {
+		if !strings.ContainsRune(allowed, c) || strings.Count(filters, string(c)) > 1 {
+			return false
+		}
+	}
+	return true
+}
+
+func catalogQuery(line string) *catalogRequest {
 	cmd := strings.Fields(line)[0]
 	arg := strings.TrimSpace(line[len(cmd):])
-	cmd, verbose := strings.CutSuffix(cmd, "+")
-	cmd, system := strings.CutSuffix(cmd, "S")
+	// The first x in \dx belongs to the command.
+	var verbose, system, expanded bool
+	for len(cmd) > 2 && cmd != "\\dx" {
+		last := cmd[len(cmd)-1]
+		if last != '+' && last != 'S' && last != 'x' {
+			break
+		}
+		switch {
+		case last == '+' && !verbose:
+			verbose = true
+		case last == 'S' && !system:
+			system = true
+		case last == 'x' && !expanded:
+			expanded = true
+		default:
+			return nil
+		}
+		cmd = cmd[:len(cmd)-1]
+	}
+	if system {
+		switch cmd {
+		case "\\du", "\\dg", "\\drg", "\\dn", "\\dL", "\\dd", "\\dT", "\\dD", "\\do", "\\dc", "\\dO", "\\da", "\\dp", "\\z":
+		default:
+			if !strings.HasPrefix(cmd, "\\df") && (!strings.HasPrefix(cmd, "\\d") || strings.Trim(cmd[2:], "tivmsE") != "") {
+				return nil
+			}
+		}
+	}
 	name, schema, ok := catalogPattern(arg)
 	if !ok || arg != "" && name == "" {
-		return "", nil, false
+		return nil
 	}
 	if system && arg == "" {
 		name = "%"
@@ -25,9 +67,7 @@ func catalogQuery(line string) (string, [][]byte, bool) {
 	args := [][]byte{[]byte(name)}
 	var file string
 	switch cmd {
-	case "\\du":
-		file = "roles"
-	case "\\dg":
+	case "\\du", "\\dg":
 		file = "roles"
 	case "\\db":
 		file = "tablespaces"
@@ -70,9 +110,6 @@ func catalogQuery(line string) (string, [][]byte, bool) {
 	case "\\dn":
 		file = "schemas"
 	case "\\l", "\\list", "\\dx":
-		if system {
-			return "", nil, false
-		}
 		file = "databases"
 		if cmd == "\\dx" {
 			file = "extensions"
@@ -80,7 +117,7 @@ func catalogQuery(line string) (string, [][]byte, bool) {
 	default:
 		args = append(args, []byte(schema))
 		switch {
-		case cmd == "\\df" || cmd == "\\da" || len(cmd) == 4 && strings.HasPrefix(cmd, "\\df") && strings.Contains("anptw", cmd[3:]):
+		case cmd == "\\da" || strings.HasPrefix(cmd, "\\df") && validFilters(cmd[3:], "anptw"):
 			kind := strings.TrimPrefix(cmd, "\\df")
 			if cmd == "\\da" {
 				kind = "a"
@@ -89,17 +126,21 @@ func catalogQuery(line string) (string, [][]byte, bool) {
 			file = "functions"
 		case strings.HasPrefix(cmd, "\\dP"):
 			filters := cmd[3:]
-			for _, c := range filters {
-				if !strings.ContainsRune("itn", c) || strings.Count(filters, string(c)) > 1 {
-					return "", nil, false
-				}
+			if !validFilters(filters, "itn") {
+				return nil
 			}
 			args = append(args, []byte(filters))
 			file = "partitions"
-		case cmd == "\\sv":
-			file = "views"
-		case cmd == "\\sf":
-			file = "routines"
+		case cmd == "\\sv", cmd == "\\sf":
+			if arg == "" {
+				return nil
+			}
+			args = append(args, []byte(strconv.FormatBool(verbose)))
+			if cmd == "\\sf" {
+				file = "routines"
+			} else {
+				file = "views"
+			}
 		case cmd == "\\dT":
 			file = "types"
 		case cmd == "\\dD":
@@ -126,12 +167,12 @@ func catalogQuery(line string) (string, [][]byte, bool) {
 			file = "statistics"
 		case cmd == "\\dp" || cmd == "\\z":
 			if verbose {
-				return "", nil, false
+				return nil
 			}
 			file = "privileges"
 		case cmd == "\\d" && arg != "":
 			file = "describe"
-		case strings.HasPrefix(cmd, "\\d"):
+		case strings.HasPrefix(cmd, "\\d") && validFilters(cmd[2:], "tivmsE"):
 			file = "relations"
 			kinds := ""
 			for _, c := range cmd[2:] {
@@ -149,7 +190,7 @@ func catalogQuery(line string) (string, [][]byte, bool) {
 				case 'E':
 					kinds += "f"
 				default:
-					return "", nil, false
+					return nil
 				}
 			}
 			if kinds == "" {
@@ -157,11 +198,11 @@ func catalogQuery(line string) (string, [][]byte, bool) {
 			}
 			args = append(args, []byte(kinds))
 		default:
-			return "", nil, false
+			return nil
 		}
 	}
 	if len(args) == 1 && schema != "" {
-		return "", nil, false
+		return nil
 	}
 	data, err := catalogFiles.ReadFile("catalog/" + file + ".sql")
 	if err != nil {
@@ -169,9 +210,12 @@ func catalogQuery(line string) (string, [][]byte, bool) {
 	}
 	sql := string(data)
 	if verbose {
+		if !strings.Contains(sql, "--+") {
+			return nil
+		}
 		sql = strings.ReplaceAll(sql, "--+", "")
 	}
-	return sql, args, true
+	return &catalogRequest{sql, args, expanded}
 }
 
 // Convert psql globs to LIKE parameters. Empty strings mean no filter.

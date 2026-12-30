@@ -8,6 +8,6 @@ SELECT n.nspname AS "Schema", p.proname AS "Name",
 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
 WHERE (CASE WHEN $2::text = '' THEN pg_catalog.pg_function_is_visible(p.oid) ELSE n.nspname LIKE $2 END)
   AND (CASE WHEN $1::text = '' THEN n.nspname NOT IN ('pg_catalog', 'information_schema') ELSE p.proname LIKE $1 END)
-  AND ($3::text = '' OR $3 = CASE WHEN p.prokind = 'f' AND p.prorettype = 'pg_catalog.trigger'::regtype
-       THEN 't' WHEN p.prokind = 'f' THEN 'n' ELSE p.prokind::text END)
+  AND ($3::text = '' OR pg_catalog.strpos($3, CASE WHEN p.prokind = 'f' AND p.prorettype = 'pg_catalog.trigger'::regtype
+       THEN 't' WHEN p.prokind = 'f' THEN 'n' ELSE p.prokind::text END) > 0)
 ORDER BY 1, 2, 4

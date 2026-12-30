@@ -117,6 +117,57 @@ ROLLBACK;
     assert result.stdout.count("explore|twice|") == 4, result
     assert not query("SELECT 1 FROM pg_roles WHERE rolname = 'readers'")
 
+    result = run(r"""BEGIN;
+CREATE SCHEMA explore;
+CREATE TABLE explore.root (i int, j int) PARTITION BY RANGE (i);
+CREATE TABLE explore.branch PARTITION OF explore.root DEFAULT PARTITION BY LIST (j);
+CREATE INDEX root_idx ON explore.root(i);
+CREATE STATISTICS explore.ij ON i,j FROM explore.root;
+CREATE PUBLICATION test_pub FOR TABLE explore.root;
+CREATE FUNCTION explore.events() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END';
+CREATE EVENT TRIGGER test_event ON ddl_command_end EXECUTE FUNCTION explore.events();
+CREATE FOREIGN DATA WRAPPER test_wrapper;
+CREATE SERVER test_server FOREIGN DATA WRAPPER test_wrapper OPTIONS (marker 'omit_me');
+CREATE USER MAPPING FOR CURRENT_USER SERVER test_server OPTIONS (marker 'omit_me');
+CREATE FOREIGN TABLE explore.remote (id integer) SERVER test_server;
+SELECT pg_catalog.lo_create(7890123);
+SET LOCAL search_path = explore, public;
+\dP
+\dPt+ explore.root
+\dPi explore.root_idx
+\dPtn
+\dX+ explore.ij
+\dy+ test_event
+\dRp+ test_pub
+\dRs+
+\des+
+\det+ explore.*
+\deu+ test_server
+\dew+ test_wrapper
+\dF+ pg_catalog.english
+\dFd+ pg_catalog.simple
+\dFp+ pg_catalog.default
+\dFt+ pg_catalog.simple
+\dA+ btree
+\dAc+ btree
+\dAf+ btree
+\dAo+ btree
+\dAp+ btree
+\dl+ 7890123
+\lo_list
+ROLLBACK;
+""")
+    assert result.returncode == 0 and "omit_me" not in result.stdout, result
+    for part in ["explore|ij|", "test_event|", "test_pub|", "test_server|spsql_tester|test_wrapper",
+                 "explore|remote|test_server", "test_wrapper|spsql_tester", "pg_catalog|english|",
+                 "pg_catalog|default|", "btree|index|", "btree|int4_ops|", "btree|integer_ops|"]:
+        assert part in result.stdout, (part, result)
+    for part, count in [("explore|root|", 3), ("explore|branch|", 1), ("explore|root_idx|", 2),
+                        ("test_server|spsql_tester|", 2), ("7890123|spsql_tester|", 2),
+                        ("pg_catalog|simple|", 2)]:
+        assert result.stdout.count(part) == count, (part, result)
+    assert not query("SELECT 1 FROM pg_foreign_server WHERE srvname = 'test_server'")
+
     result = run(r"""\dt
 BEGIN;
 \dt users; COMMIT;

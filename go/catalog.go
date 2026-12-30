@@ -43,6 +43,30 @@ func catalogQuery(line string) (string, [][]byte, bool) {
 		file = "casts"
 	case "\\dL":
 		file = "languages"
+	case "\\dA":
+		file = "methods"
+	case "\\dAc":
+		file = "classes"
+	case "\\dAf":
+		file = "families"
+	case "\\dAo":
+		file = "family_operators"
+	case "\\dAp":
+		file = "family_functions"
+	case "\\dl", "\\lo_list":
+		file = "large_objects"
+	case "\\dy":
+		file = "event_triggers"
+	case "\\dRp":
+		file = "publications"
+	case "\\dRs":
+		file = "subscriptions"
+	case "\\des":
+		file = "servers"
+	case "\\deu":
+		file = "mappings"
+	case "\\dew":
+		file = "wrappers"
 	case "\\dn":
 		file = "schemas"
 	case "\\l", "\\list", "\\dx":
@@ -63,6 +87,15 @@ func catalogQuery(line string) (string, [][]byte, bool) {
 			}
 			args = append(args, []byte(kind))
 			file = "functions"
+		case strings.HasPrefix(cmd, "\\dP"):
+			filters := cmd[3:]
+			for _, c := range filters {
+				if !strings.ContainsRune("itn", c) || strings.Count(filters, string(c)) > 1 {
+					return "", nil, false
+				}
+			}
+			args = append(args, []byte(filters))
+			file = "partitions"
 		case cmd == "\\sv":
 			file = "views"
 		case cmd == "\\sf":
@@ -79,6 +112,18 @@ func catalogQuery(line string) (string, [][]byte, bool) {
 			file = "collations"
 		case cmd == "\\dd":
 			file = "comments"
+		case cmd == "\\det":
+			file = "foreign_tables"
+		case cmd == "\\dF":
+			file = "pg_ts_config"
+		case cmd == "\\dFd":
+			file = "pg_ts_dict"
+		case cmd == "\\dFp":
+			file = "pg_ts_parser"
+		case cmd == "\\dFt":
+			file = "pg_ts_template"
+		case cmd == "\\dX":
+			file = "statistics"
 		case cmd == "\\dp" || cmd == "\\z":
 			if verbose {
 				return "", nil, false

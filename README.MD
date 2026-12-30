@@ -29,7 +29,7 @@ Only the middle SELECT runs. The rollback removes the table. Both clients show t
 
 | Prompt | What you can do |
 | --- | --- |
-| LOCKED | Enter BEGIN; |
+| LOCKED | Enter BEGIN; or switch databases with `\connect`. |
 | TX | Run one supported statement, ROLLBACK; or COMMIT; |
 | FAILED | Enter ROLLBACK; |
 
@@ -55,6 +55,14 @@ Use a backslash command on its own line at the prompt or on stdin. The `-c` opti
 | `\q`, `\quit` | Disconnect. |
 
 These commands work in every transaction state. Unknown commands and unsupported arguments such as `\x auto` fail without sending SQL.
+
+### Switch databases
+
+Use `\c reporting` or `\connect reporting` at the `LOCKED` prompt with an empty query buffer. Finish or roll back any transaction first. Use `\r` to discard unfinished SQL.
+
+A database name reuses the current connection settings and looks up the password for that database. A connection string such as `\connect service=reporting` or `\c postgresql://localhost/reporting` starts from the usual environment and service defaults. It replaces the previous connection settings. The target is required. Both clients omit these commands from history. Use a password file to keep credentials off the screen.
+
+After a successful switch, check the displayed endpoint, user and database before entering `BEGIN;`. In quiet mode use `\conninfo`. A failed switch leaves the interactive connection unchanged. With piped input, a failed or refused switch stops the script so subsequent SQL cannot run against the previous database. Neither client retries a query.
 
 ### Explore the database
 

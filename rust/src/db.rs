@@ -15,6 +15,25 @@ impl Connection {
         cfg: Config,
         output: crate::options::Output,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        let (client, label) = Self::connect(cfg)?;
+        Ok(Self {
+            client,
+            output,
+            label,
+            failed: false,
+            tags: Default::default(),
+            omitted: 0,
+        })
+    }
+
+    pub fn switch(&mut self, cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
+        let (client, label) = Self::connect(cfg)?;
+        self.client = client;
+        self.label = label;
+        Ok(())
+    }
+
+    fn connect(cfg: Config) -> Result<(Wire, String), Box<dyn std::error::Error>> {
         cfg.validate()?;
         let host = match cfg.get_host() {
             Host::Tcp(h) => h.clone(),
@@ -35,14 +54,10 @@ impl Connection {
         .escape_debug()
         .to_string();
         let client = Wire::open(cfg.application_name("spsql-rust"))?;
-        Ok(Self {
-            client,
-            output,
-            label,
-            failed: false,
-            tags: Default::default(),
-            omitted: 0,
-        })
+        if !matches!(client.status, TxStatus::Idle) {
+            return Err("expected idle connection".into());
+        }
+        Ok((client, label))
     }
     pub fn state(&self) -> &'static str {
         match self.client.status {

@@ -22,7 +22,7 @@ pub struct Output {
 }
 
 pub struct Invocation {
-    pub config: Config,
+    pub settings: Settings,
     pub output: Output,
     pub commands: Vec<String>,
 }
@@ -81,52 +81,12 @@ pub fn parse() -> Result<Option<Invocation>, String> {
     {
         return Err("invalid port".into());
     }
-    let (dsn, dbname) = match db {
-        Some(s)
-            if s.contains('=')
-                || s.starts_with("postgresql://")
-                || s.starts_with("postgres://") =>
-        {
-            (s, None)
-        }
-        other => (String::new(), other),
+    let settings = Settings {
+        db,
+        user,
+        host,
+        port,
     };
-    let (dsn, name) = extract_parameter(&dsn, "service").ok_or("invalid connection settings")?;
-    let mut service = crate::service::load(name)?;
-    let mut setting =
-        |key: &str, variable: &str| service.remove(key).or_else(|| env::var(variable).ok());
-    let defaults = [
-        ("host", host.or_else(|| setting("host", "PGHOST"))),
-        ("port", port.or_else(|| setting("port", "PGPORT"))),
-        ("user", user.or_else(|| setting("user", "PGUSER"))),
-        ("dbname", dbname.or_else(|| setting("dbname", "PGDATABASE"))),
-        ("sslmode", setting("sslmode", "PGSSLMODE")),
-        ("sslrootcert", setting("sslrootcert", "PGSSLROOTCERT")),
-        ("sslnegotiation", service.remove("sslnegotiation")),
-        ("application_name", service.remove("application_name")),
-        ("connect_timeout", service.remove("connect_timeout")),
-    ];
-    let (dsn, passfile) =
-        extract_parameter(&dsn, "passfile").ok_or("invalid connection settings")?;
-    let passfile = passfile.or_else(|| service.remove("passfile"));
-    let input = with_defaults(&dsn, &defaults);
-    let mut cfg = Config::parse(&input).map_err(|_| "invalid connection settings")?;
-    if cfg.get_password().is_none_or(str::is_empty)
-        && let Some(v) = service
-            .remove("password")
-            .or_else(|| env::var("PGPASSWORD").ok())
-            .filter(|v| !v.is_empty())
-            .or_else(|| crate::pgpass::lookup(&cfg, passfile))
-    {
-        cfg = cfg.password(v)
-    }
-    if cfg.get_options().is_none()
-        && let Some(v) = service
-            .remove("options")
-            .or_else(|| env::var("PGOPTIONS").ok())
-    {
-        cfg = cfg.options(v)
-    }
     let unaligned = m.opt_present("no-align");
     let commands = m.opt_strs("command");
     let quiet = m.opt_present("quiet");
@@ -148,10 +108,82 @@ pub fn parse() -> Result<Option<Invocation>, String> {
             .unwrap_or_else(|| if unaligned { "|" } else { "\t" }.into()),
     };
     Ok(Some(Invocation {
-        config: cfg,
+        settings,
         output,
         commands,
     }))
+}
+
+#[derive(Default)]
+pub struct Settings {
+    db: Option<String>,
+    user: Option<String>,
+    host: Option<String>,
+    port: Option<String>,
+}
+
+pub fn is_dsn(value: &str) -> bool {
+    value.contains('=') || value.starts_with("postgresql://") || value.starts_with("postgres://")
+}
+
+impl Settings {
+    pub fn from_dsn(dsn: &str) -> Self {
+        Self {
+            db: Some(dsn.into()),
+            ..Self::default()
+        }
+    }
+    pub fn resolve(&self, database: Option<&str>) -> Result<Config, String> {
+        let host = self.host.clone();
+        let port = self.port.clone();
+        let user = self.user.clone();
+        let (dsn, dbname) = match self.db.as_deref() {
+            Some(s) if is_dsn(s) => (s, None),
+            _ => ("", self.db.clone()),
+        };
+        let (dsn, name) = extract_parameter(dsn, "service").ok_or("invalid connection settings")?;
+        let mut service = crate::service::load(name)?;
+        let mut setting =
+            |key: &str, variable: &str| service.remove(key).or_else(|| env::var(variable).ok());
+        let defaults = [
+            ("host", host.or_else(|| setting("host", "PGHOST"))),
+            ("port", port.or_else(|| setting("port", "PGPORT"))),
+            ("user", user.or_else(|| setting("user", "PGUSER"))),
+            ("dbname", dbname.or_else(|| setting("dbname", "PGDATABASE"))),
+            ("sslmode", setting("sslmode", "PGSSLMODE")),
+            ("sslrootcert", setting("sslrootcert", "PGSSLROOTCERT")),
+            ("sslnegotiation", service.remove("sslnegotiation")),
+            ("application_name", service.remove("application_name")),
+            ("connect_timeout", service.remove("connect_timeout")),
+        ];
+        let (dsn, passfile) =
+            extract_parameter(&dsn, "passfile").ok_or("invalid connection settings")?;
+        let passfile = passfile.or_else(|| service.remove("passfile"));
+        let input = with_defaults(&dsn, &defaults);
+        let mut cfg = Config::parse(&input).map_err(|_| "invalid connection settings")?;
+        // Look up the password for the requested database, not the previous one.
+        if let Some(name) = database {
+            cfg = cfg.dbname(name)
+        }
+        if cfg.get_password().is_none_or(str::is_empty)
+            && let Some(v) = service
+                .remove("password")
+                .or_else(|| env::var("PGPASSWORD").ok())
+                .filter(|v| !v.is_empty())
+                .or_else(|| crate::pgpass::lookup(&cfg, passfile))
+        {
+            cfg = cfg.password(v)
+        }
+        if cfg.get_options().is_none()
+            && let Some(v) = service
+                .remove("options")
+                .or_else(|| env::var("PGOPTIONS").ok())
+        {
+            cfg = cfg.options(v)
+        }
+
+        Ok(cfg)
+    }
 }
 
 // Config::parse fills omitted fields with driver defaults, so merge before

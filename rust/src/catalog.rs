@@ -21,6 +21,18 @@ pub fn query(line: &str) -> Option<(String, Vec<String>)> {
         "\\dconfig" => include_str!("../../go/catalog/settings.sql"),
         "\\dC" => include_str!("../../go/catalog/casts.sql"),
         "\\dL" => include_str!("../../go/catalog/languages.sql"),
+        "\\dA" => include_str!("../../go/catalog/methods.sql"),
+        "\\dAc" => include_str!("../../go/catalog/classes.sql"),
+        "\\dAf" => include_str!("../../go/catalog/families.sql"),
+        "\\dAo" => include_str!("../../go/catalog/family_operators.sql"),
+        "\\dAp" => include_str!("../../go/catalog/family_functions.sql"),
+        "\\dl" | "\\lo_list" => include_str!("../../go/catalog/large_objects.sql"),
+        "\\dy" => include_str!("../../go/catalog/event_triggers.sql"),
+        "\\dRp" => include_str!("../../go/catalog/publications.sql"),
+        "\\dRs" => include_str!("../../go/catalog/subscriptions.sql"),
+        "\\des" => include_str!("../../go/catalog/servers.sql"),
+        "\\deu" => include_str!("../../go/catalog/mappings.sql"),
+        "\\dew" => include_str!("../../go/catalog/wrappers.sql"),
         "\\dn" => include_str!("../../go/catalog/schemas.sql"),
         "\\l" | "\\list" if !system => include_str!("../../go/catalog/databases.sql"),
         "\\dx" if !system => include_str!("../../go/catalog/extensions.sql"),
@@ -31,6 +43,17 @@ pub fn query(line: &str) -> Option<(String, Vec<String>)> {
                     args.push(command.strip_prefix("\\df").unwrap_or("a").into());
                     include_str!("../../go/catalog/functions.sql")
                 }
+                cmd if cmd.starts_with("\\dP") => {
+                    let filters = &cmd[3..];
+                    if filters
+                        .chars()
+                        .any(|c| !"itn".contains(c) || filters.matches(c).count() > 1)
+                    {
+                        return None;
+                    }
+                    args.push(filters.into());
+                    include_str!("../../go/catalog/partitions.sql")
+                }
                 "\\sv" => include_str!("../../go/catalog/views.sql"),
                 "\\sf" => include_str!("../../go/catalog/routines.sql"),
                 "\\dT" => include_str!("../../go/catalog/types.sql"),
@@ -39,6 +62,12 @@ pub fn query(line: &str) -> Option<(String, Vec<String>)> {
                 "\\dc" => include_str!("../../go/catalog/conversions.sql"),
                 "\\dO" => include_str!("../../go/catalog/collations.sql"),
                 "\\dd" => include_str!("../../go/catalog/comments.sql"),
+                "\\det" => include_str!("../../go/catalog/foreign_tables.sql"),
+                "\\dF" => include_str!("../../go/catalog/pg_ts_config.sql"),
+                "\\dFd" => include_str!("../../go/catalog/pg_ts_dict.sql"),
+                "\\dFp" => include_str!("../../go/catalog/pg_ts_parser.sql"),
+                "\\dFt" => include_str!("../../go/catalog/pg_ts_template.sql"),
+                "\\dX" => include_str!("../../go/catalog/statistics.sql"),
                 "\\dp" | "\\z" if !verbose => include_str!("../../go/catalog/privileges.sql"),
                 "\\d" if !arg.is_empty() => include_str!("../../go/catalog/describe.sql"),
                 _ => {

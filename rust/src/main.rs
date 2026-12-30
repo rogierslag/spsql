@@ -126,6 +126,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 \sv \sf  View and routine definitions
 \df[a|n|p|t|w] \da  Filter routines or list aggregates
 \dT \dD \do \dC \dc \dO \dL  Types, domains, operators, casts, conversions, collations, languages
+\dP[itn] \dX  Partitioned relations and extended statistics
+\dy \dRp \dRs  Event triggers, publications and subscriptions
+\des \det \deu \dew  Foreign servers, tables, user mappings and wrappers
+\dF \dFd \dFp \dFt  Text search configurations, dictionaries, parsers and templates
+\dA \dAc \dAf \dAo \dAp  Access methods, classes, families, operators and support functions
+\dl (\lo_list)  Large objects
 \h (\help) [topic]  SQL syntax     \copyright  PostgreSQL license
 \a \t \f \C \pset  Output format, tuples, separator, title and settings
 \echo \qecho \warn  Print messages

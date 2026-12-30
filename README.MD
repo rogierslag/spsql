@@ -72,6 +72,12 @@ Start a transaction with `BEGIN;` before using any of the following commands. Ea
 | `\db`, `\dg`, `\drg`, `\drds`, `\ddp` | Tablespaces, roles, memberships, role setting names and default privileges. Filter the last three by role. Setting values are omitted to avoid exposing secrets. |
 | `\dconfig`, `\dd` | Non-default settings (use `*` for all) and comments on constraints, rules, triggers and operators. Connection strings and sensitive settings are redacted. |
 | `\dT`, `\dD`, `\do`, `\dC`, `\dc`, `\dO`, `\dL` | Types, domains, operators, casts, conversions, collations and languages. Quote operator symbols as identifiers. Casts match either displayed type name. |
+| `\dP`, `\dPt`, `\dPi`, `\dPn`, `\dX` | Partitioned relations, tables or indexes, nested partitions and extended statistics. Combine `t`, `i` and `n`. A pattern includes nested relations. |
+| `\dy`, `\dRp`, `\dRs` | Event triggers, publications and subscriptions in this database. Connection strings are omitted. |
+| `\des`, `\det`, `\deu`, `\dew` | Foreign servers, tables, user mappings (by server) and wrappers. Options are omitted, including in verbose output. |
+| `\dF`, `\dFd`, `\dFp`, `\dFt` | Text search configurations, dictionaries, parsers and templates. |
+| `\dA`, `\dAc`, `\dAf`, `\dAo`, `\dAp` | Access methods, operator classes, families, operators and support functions. Filter by access method. |
+| `\dl` or `\lo_list` | Large object metadata by object ID. |
 | `\dp` or `\z` | Relation and column privileges. |
 
 Use `*` for any number of characters and `?` for one, as in `\dt public.user*`. Double quotes preserve case, dots and literal wildcards, as in `\d "Sales"."Order Items"`. Unquoted ASCII letters fold to lowercase. Relations and functions accept a schema pattern. Without a schema, visibility follows the search path.

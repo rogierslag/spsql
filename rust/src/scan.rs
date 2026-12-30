@@ -34,6 +34,9 @@ impl Scanner {
     }
     // Include the newline so a backslash in an escape string can consume it.
     pub fn feed(&mut self, line: &str) -> bool {
+        self.scan_line(line, false).0
+    }
+    pub fn scan_line(&mut self, line: &str, interactive: bool) -> (bool, usize) {
         let b = line.as_bytes();
         let mut i = 0;
         while i < b.len() {
@@ -84,6 +87,7 @@ impl Scanner {
                         i += 2
                     }
                     b' ' | b'\t' | b'\n' | b'\r' | 12 | 11 => i += 1,
+                    b'\\' if interactive => return (true, i),
                     b';' => {
                         if self.ended {
                             self.token(";")
@@ -131,7 +135,7 @@ impl Scanner {
                 }
             }
         }
-        self.ended && !self.open()
+        (self.ended && !self.open(), line.len())
     }
     pub fn command(&self) -> &str {
         if self.second.is_empty() {

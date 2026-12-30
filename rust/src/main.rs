@@ -106,7 +106,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let command = line.trim();
         let meta = !command_mode && !scanner.open() && command.starts_with('\\');
         let catalog = if meta { catalog::query(command) } else { None };
-        if meta && catalog.is_none() {
+        if meta && catalog.is_none() && !matches!(command, "\\g" | "\\gx" | "\\gdesc") {
             if let Some(target) = connect_command(command) {
                 let problem = if state != "LOCKED" || !pending.is_empty() {
                     "Switching requires LOCKED and an empty query buffer."
@@ -158,6 +158,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 "\\?" => println!(
                     r"\?  Show commands
+\g  Execute the query buffer
+\gx  Execute the query buffer with expanded output once
+\gdesc  Describe result columns without executing the query
 Append S for system objects, + for details, x for one expanded result
 \d [pattern]  List relations or describe matches
 \dt \di \dv \dm \ds \dE  Tables, indexes, views, materialized views, sequences, foreign tables
@@ -215,7 +218,8 @@ Append S for system objects, + for details, x for one expanded result
             }
             continue;
         }
-        let expanded = catalog.as_ref().is_some_and(|request| request.expanded);
+        let mut describe = false;
+        let mut expanded = catalog.as_ref().is_some_and(|request| request.expanded);
         let (sql, params, current) = if let Some(catalog::Request { sql, params, .. }) = catalog {
             // Leave unfinished input alone and use the normal SQL guard below.
             let mut current = Scanner::default();
@@ -225,7 +229,29 @@ Append S for system objects, + for details, x for one expanded result
             let start = pending.len();
             pending.push_str(&line);
             pending.push('\n');
-            let complete = scanner.feed(&pending[start..]);
+            let (complete, end) = scanner.scan_line(&pending[start..], !command_mode);
+            if start + end < pending.len() {
+                match pending[start + end..].trim() {
+                    "\\g" => (),
+                    "\\gx" => expanded = true,
+                    "\\gdesc" => describe = true,
+                    _ => {
+                        db.failed = true;
+                        eprintln!("Refused. Unsupported command or arguments. Use \\? for help.");
+                        pending.clear();
+                        scanner = Scanner::default();
+                        continue;
+                    }
+                }
+                pending.truncate(start + end);
+                if scanner.empty() {
+                    db.failed = true;
+                    eprintln!("Query buffer is empty.");
+                    pending.clear();
+                    scanner = Scanner::default();
+                    continue;
+                }
+            }
             if command_mode && (scanner.open() || scanner.empty()) {
                 return Err("empty or incomplete SQL command".into());
             }
@@ -240,7 +266,7 @@ Append S for system objects, + for details, x for one expanded result
             (sql, vec![], current)
         };
         match (state, current.command()) {
-            ("LOCKED", "BEGIN") => {
+            ("LOCKED", "BEGIN") if !describe => {
                 db.execute("BEGIN", &[])?;
                 if db.state() == "TX" {
                     db.execute(TRANSACTION_LIMITS, &[])?;
@@ -250,12 +276,12 @@ Append S for system objects, + for details, x for one expanded result
                 db.failed = true;
                 eprintln!("Refused. Use BEGIN; first.")
             }
-            (_, "ROLLBACK") => db.execute("ROLLBACK", &[])?,
+            (_, "ROLLBACK") if !describe => db.execute("ROLLBACK", &[])?,
             ("FAILED", _) => {
                 db.failed = true;
                 eprintln!("Refused. Use ROLLBACK; first.")
             }
-            ("TX", "COMMIT") => {
+            ("TX", "COMMIT") if !describe => {
                 db.review()?;
                 let mut bytes = [0u8; 4];
                 File::open("/dev/urandom")?.read_exact(&mut bytes)?;
@@ -271,6 +297,7 @@ Append S for system objects, + for details, x for one expanded result
                     eprintln!("Commit cancelled.")
                 }
             }
+            ("TX", _) if describe && current.allowed() => db.describe(&sql)?,
             ("TX", _) if current.allowed() => {
                 let previous = db.output.expanded;
                 db.output.expanded |= expanded;

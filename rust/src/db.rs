@@ -86,8 +86,14 @@ impl Connection {
         eprintln!("{}", self.client.last_error);
     }
     pub fn execute(&mut self, sql: &str, params: &[String]) -> Result<(), String> {
+        self.request(sql, params, false)
+    }
+    pub fn describe(&mut self, sql: &str) -> Result<(), String> {
+        self.request(sql, &[], true)
+    }
+    fn request(&mut self, sql: &str, params: &[String], describe: bool) -> Result<(), String> {
         let start = std::time::Instant::now();
-        let result = self.client.execute(sql, params, &self.output);
+        let result = self.client.execute(sql, params, &self.output, describe);
         if self.output.timing && sql != crate::TRANSACTION_LIMITS {
             println!("Time: {:.3} ms", start.elapsed().as_secs_f64() * 1000.0)
         }
@@ -98,6 +104,7 @@ impl Connection {
                     self.tags.clear();
                     self.omitted = 0;
                 } else if let Some(tag) = tag
+                    && !describe
                     && sql != "BEGIN"
                     && sql != crate::TRANSACTION_LIMITS
                 {

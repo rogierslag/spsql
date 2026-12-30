@@ -208,6 +208,9 @@ impl Wire {
                 Message::RowDescription(row) => {
                     has_fields = true;
                     names.clear();
+                    if !hidden && !format.tuples && !format.title.is_empty() {
+                        writeln!(out, "{}", format.title)?;
+                    }
                     if hidden || (format.tuples && !format.expanded) {
                         continue;
                     }
@@ -251,8 +254,7 @@ impl Wire {
                         }
                         first = false;
                         match value {
-                            None if format.unaligned => (),
-                            None => write!(out, "<NULL>")?,
+                            None => field_text(&mut out, format.null_text())?,
                             Some(range) => {
                                 field_text(&mut out, std::str::from_utf8(&row.buffer()[range])?)?
                             }
@@ -265,7 +267,7 @@ impl Wire {
                 Message::CommandComplete(done) => {
                     tag = Some(done.tag()?.to_owned());
                     if !hidden && has_fields && format.unaligned {
-                        if !format.tuples {
+                        if !format.tuples && format.footer {
                             writeln!(out, "({rows} row{})", if rows == 1 { "" } else { "s" })?
                         }
                     } else if !hidden && !format.quiet {

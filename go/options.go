@@ -12,6 +12,9 @@ import (
 )
 
 type outputOptions struct {
+	title                         string
+	null                          *string
+	customSeparator, noFooter     bool
 	quiet, tuples, unaligned, raw bool
 	separator                     string
 	hideLimits, expanded, timing  bool
@@ -43,7 +46,8 @@ func (output *outputOptions) connectionArgs(args []string, commands *[]string) (
 	if os.Getenv("PGHOSTADDR") != "" {
 		return "", errors.New("PGHOSTADDR is unsupported. Specify PGHOST explicitly")
 	}
-	if output.unaligned && !flags.Changed("field-separator") {
+	output.customSeparator = flags.Changed("field-separator")
+	if output.unaligned && !output.customSeparator {
 		output.separator = "|"
 	}
 	pos := flags.Args()

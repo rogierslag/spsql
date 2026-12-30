@@ -70,9 +70,9 @@ impl Connection {
     pub fn show_error(&self) {
         eprintln!("{}", self.client.last_error);
     }
-    pub fn execute(&mut self, sql: &str) -> Result<(), String> {
+    pub fn execute(&mut self, sql: &str, params: &[String]) -> Result<(), String> {
         let start = std::time::Instant::now();
-        let result = self.client.execute(sql, &self.output);
+        let result = self.client.execute(sql, params, &self.output);
         if self.output.timing && sql != crate::TRANSACTION_LIMITS {
             println!("Time: {:.3} ms", start.elapsed().as_secs_f64() * 1000.0)
         }

@@ -22,6 +22,66 @@ def read_until(p, suffix):
     return data.decode()
 
 
+def check_catalog(binary):
+    def run(script):
+        return sp.run([binary, "-qAt"], input=script, text=True, capture_output=True, timeout=10)
+
+    # Compare visible names with psql, allowing extra columns to differ.
+    for command in [r"\d", r"\dt public.u?er*", r"\dtS pg_catalog.pg_class", r"\dn public",
+                    r"\du spsql_tester", r"\l spsql_test", r"\dx plpgsql", r"\df pg_catalog.abs"]:
+        script = "BEGIN;\n" + command + "\nROLLBACK;\n"
+        expected = sp.check_output(["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"], input=script, text=True)
+        result = run(script)
+        assert result.returncode == 0 and expected, (command, result)
+        fields = 1 if command.startswith((r"\dn", r"\du", r"\l", r"\dx")) else 2
+        def names(output):
+            return sorted(row.split("|")[:fields] for row in output.splitlines())
+        assert names(result.stdout) == names(expected), (command, result, expected)
+
+    result = run(r"""BEGIN;
+\dp users
+\z users
+CREATE SCHEMA explore;
+CREATE TABLE explore."A.b""';?*" (id int PRIMARY KEY, label text DEFAULT 'hello');
+COMMENT ON COLUMN explore."A.b""';?*".label IS 'column comment';
+CREATE VIEW explore.v AS SELECT 1;
+CREATE MATERIALIZED VIEW explore.m AS SELECT 2;
+CREATE SEQUENCE explore.seq;
+SELECT 40
+\dtv+ explore.*
+\d+ explore."A.b""';?*"
+\di explore.*
+\dv explore.v
+\dm explore.m
+\ds explore.seq
+\dn+ explore
+\du+ spsql_tester
+\list+ spsql_test
+\df+ pg_catalog.abs
+\dx+ plpgsql
++ 2;
+ROLLBACK;
+""")
+    assert result.returncode == 0, result
+    assert result.stdout.count("public|users|") == 2, result
+    for part in ["|table|", "|view|", "|materialized view|", "|sequence|", "|index|",
+                 "PRIMARY KEY", "integer NOT NULL", "DEFAULT 'hello'", "column comment", "\n42\n"]:
+        assert part in result.stdout, (part, result)
+    assert not query("SELECT 1 FROM pg_namespace WHERE nspname = 'explore'")
+
+    result = run(r"""\dt
+BEGIN;
+\dt users; COMMIT;
+\d "unterminated
+SELECT 1/0;
+\dt
+ROLLBACK;
+""")
+    assert result.returncode and not result.stdout, result
+    assert "Use BEGIN" in result.stderr and "Use ROLLBACK" in result.stderr, result
+    assert result.stderr.count("Unsupported command") == 2, result
+
+
 def check_interactive(binary):
     def run(script):
         return sp.run([binary, "-q"], input=script, text=True, capture_output=True, timeout=8)
@@ -286,6 +346,7 @@ for language in ["go", "rust"]:
     binary = Path(__file__).resolve().parents[1] / "bin" / ("spsql-" + language)
     check_service_failure(binary)
     check_password_failure(binary)
+    check_catalog(binary)
     check_interactive(binary)
     check(binary)
     check_commands(binary)

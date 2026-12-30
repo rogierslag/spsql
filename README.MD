@@ -51,6 +51,25 @@ Use a backslash command on its own line at the prompt or on stdin. The `-c` opti
 
 These commands work in every transaction state. Unknown commands and unsupported arguments such as `\x auto` fail without sending SQL.
 
+### Explore the database
+
+Start a transaction with `BEGIN;` before using any of the following commands. Each command runs one catalog query on the same connection. It leaves unfinished SQL in the buffer. After a server error, use `ROLLBACK;` before starting another transaction.
+
+| Command | What it shows |
+| --- | --- |
+| `\d` | Visible tables, views, materialized views, sequences and foreign tables. |
+| `\d public.users` | Columns, defaults, indexes and constraints for matching relations, plus definitions for views. |
+| `\dt`, `\di`, `\dv`, `\dm`, `\ds`, `\dE` | Tables, indexes, views, materialized views, sequences or foreign tables. Combine filters with e.g. `\dtv`. |
+| `\dn`, `\du`, `\l` or `\list` | Schemas, roles or databases. |
+| `\df`, `\dx` | Functions and procedures, or installed extensions. |
+| `\dp` or `\z` | Relation and column privileges. |
+
+Use `*` for any number of characters and `?` for one, as in `\dt public.user*`. Double quotes preserve case, dots and literal wildcards, as in `\d "Sales"."Order Items"`. Unquoted ASCII letters fold to lowercase. Relations and functions accept a schema pattern. Without a schema, visibility follows the search path.
+
+Append `S` to include system objects where they are hidden by default. An explicit pattern also searches system objects. Append `+` for extra columns, for example `\dtS+` or `\d+ users`. Privilege commands have no `+` form. Use `\x` separately for expanded output. Both clients use their normal row format and return zero rows for unmatched patterns. They support one glob pattern per command and omit psql's regular expressions, function argument filters and per-command expanded output.
+
+### Commit or disconnect
+
 Enter the displayed random code to confirm a commit. Any other answer leaves the transaction open. Use the up arrow for session history, `\r` to clear unfinished input and `\q` to disconnect. PostgreSQL discards uncommitted changes when the connection closes. If the connection fails during COMMIT, verify the outcome separately before retrying.
 
 ## Connection services

@@ -117,10 +117,10 @@ func run() error {
 	var tags []string
 	lastError := "No previous error."
 	var omitted int
-	exec := func(sql string) error {
+	exec := func(sql string, params [][]byte) error {
 		var tag string
 		start := time.Now()
-		err := execute(db, sql, output, &tag)
+		err := execute(db, sql, params, output, &tag)
 		if output.timing && sql != transactionLimits {
 			fmt.Printf("Time: %.3f ms\n", time.Since(start).Seconds()*1000)
 		}
@@ -186,7 +186,16 @@ func run() error {
 		if !utf8.ValidString(line) || strings.IndexByte(line, 0) >= 0 {
 			return errors.New("invalid SQL input")
 		}
-		if s := strings.TrimSpace(line); !commandMode && !scan.open() && strings.HasPrefix(s, "\\") {
+		var sql string
+		var params [][]byte
+		var current scanner
+		s := strings.TrimSpace(line)
+		meta := !commandMode && !scan.open() && strings.HasPrefix(s, "\\")
+		var catalog bool
+		if meta {
+			sql, params, catalog = catalogQuery(s)
+		}
+		if meta && !catalog {
 			args := strings.Fields(s)
 			switch s {
 			case "\\q", "\\quit":
@@ -204,6 +213,10 @@ func run() error {
 				}
 			case "\\?":
 				fmt.Println(`\?  Show commands
+\d [pattern]  List relations or describe matches
+\dt \di \dv \dm \ds \dE  Tables, indexes, views, materialized views, sequences, foreign tables
+\dn \du \l (\list) \df \dx  Schemas, roles, databases, functions, extensions
+\dp (\z)  Privileges
 \conninfo  Show the connection
 \p or \print  Show unfinished SQL
 \r or \reset  Clear unfinished SQL
@@ -232,21 +245,26 @@ func run() error {
 			}
 			continue
 		}
-		pending.WriteString(line)
-		complete := scan.feed(line)
-		if commandMode && (scan.open() || scan.first == "") {
-			return errors.New("empty or incomplete SQL command")
-		}
-		if !commandMode && !complete {
-			if scan.first == "" && !scan.open() {
-				pending.Reset()
+		if catalog {
+			// Leave unfinished input alone and use the normal SQL guard below.
+			current.feed(sql)
+		} else {
+			pending.WriteString(line)
+			complete := scan.feed(line)
+			if commandMode && (scan.open() || scan.first == "") {
+				return errors.New("empty or incomplete SQL command")
 			}
-			continue
+			if !commandMode && !complete {
+				if scan.first == "" && !scan.open() {
+					pending.Reset()
+				}
+				continue
+			}
+			sql = pending.String()
+			current = scan
+			pending.Reset()
+			scan = scanner{}
 		}
-		sql := pending.String()
-		current := scan
-		pending.Reset()
-		scan = scanner{}
 		command := current.command()
 		switch {
 		case state == "LOCKED":
@@ -294,11 +312,11 @@ func run() error {
 				continue
 			}
 		}
-		if err := exec(sql); err != nil {
+		if err := exec(sql, params); err != nil {
 			return err
 		}
 		if sql == "BEGIN" && db.TxStatus() == 'T' {
-			if err := exec(transactionLimits); err != nil {
+			if err := exec(transactionLimits, nil); err != nil {
 				return err
 			}
 		}
@@ -310,9 +328,9 @@ func safe(s string) string {
 	return q[1 : len(q)-1]
 }
 
-func execute(db *pgconn.PgConn, sql string, output outputOptions, commandTag *string) error {
+func execute(db *pgconn.PgConn, sql string, params [][]byte, output outputOptions, commandTag *string) error {
 	// ExecParams enforces a single statement even with zero parameters.
-	result := db.ExecParams(context.Background(), sql, nil, nil, nil, nil)
+	result := db.ExecParams(context.Background(), sql, params, nil, nil, nil)
 	hidden := sql == transactionLimits && output.hideLimits
 	out := bufio.NewWriter(os.Stdout)
 	field := func(i int, text string) {

@@ -160,6 +160,7 @@ impl Wire {
     pub fn execute(
         &mut self,
         sql: &str,
+        params: &[String],
         format: &crate::options::Output,
     ) -> Result<Option<String>> {
         let mut buf = BytesMut::new();
@@ -168,8 +169,11 @@ impl Wire {
             "",
             "",
             [],
-            [] as [(); 0],
-            |_, _| unreachable!(),
+            params,
+            |value, buf| {
+                buf.extend_from_slice(value.as_bytes());
+                Ok(postgres_protocol::IsNull::No)
+            },
             [],
             &mut buf,
         )

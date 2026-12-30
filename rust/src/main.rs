@@ -1,3 +1,4 @@
+mod catalog;
 mod options;
 mod pgpass;
 mod scan;
@@ -96,7 +97,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err("invalid SQL input".into());
         }
         let command = line.trim();
-        if !command_mode && !scanner.open() && command.starts_with('\\') {
+        let meta = !command_mode && !scanner.open() && command.starts_with('\\');
+        let catalog = if meta { catalog::query(command) } else { None };
+        if meta && catalog.is_none() {
             match command {
                 "\\q" | "\\quit" => break,
                 "\\r" | "\\reset" => {
@@ -114,6 +117,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 "\\?" => println!(
                     r"\?  Show commands
+\d [pattern]  List relations or describe matches
+\dt \di \dv \dm \ds \dE  Tables, indexes, views, materialized views, sequences, foreign tables
+\dn \du \l (\list) \df \dx  Schemas, roles, databases, functions, extensions
+\dp (\z)  Privileges
 \conninfo  Show the connection
 \p or \print  Show unfinished SQL
 \r or \reset  Clear unfinished SQL
@@ -149,33 +156,41 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             continue;
         }
-        let start = pending.len();
-        pending.push_str(&line);
-        pending.push('\n');
-        let complete = scanner.feed(&pending[start..]);
-        if command_mode && (scanner.open() || scanner.empty()) {
-            return Err("empty or incomplete SQL command".into());
-        }
-        if !command_mode && !complete {
-            if scanner.empty() {
-                pending.clear()
+        let (sql, params, current) = if let Some((sql, params)) = catalog {
+            // Leave unfinished input alone and use the normal SQL guard below.
+            let mut current = Scanner::default();
+            current.feed(&sql);
+            (sql, params, current)
+        } else {
+            let start = pending.len();
+            pending.push_str(&line);
+            pending.push('\n');
+            let complete = scanner.feed(&pending[start..]);
+            if command_mode && (scanner.open() || scanner.empty()) {
+                return Err("empty or incomplete SQL command".into());
             }
-            continue;
-        }
-        let sql = std::mem::take(&mut pending);
-        let current = std::mem::take(&mut scanner);
+            if !command_mode && !complete {
+                if scanner.empty() {
+                    pending.clear()
+                }
+                continue;
+            }
+            let sql = std::mem::take(&mut pending);
+            let current = std::mem::take(&mut scanner);
+            (sql, vec![], current)
+        };
         match (state, current.command()) {
             ("LOCKED", "BEGIN") => {
-                db.execute("BEGIN")?;
+                db.execute("BEGIN", &[])?;
                 if db.state() == "TX" {
-                    db.execute(TRANSACTION_LIMITS)?;
+                    db.execute(TRANSACTION_LIMITS, &[])?;
                 }
             }
             ("LOCKED", _) => {
                 db.failed = true;
                 eprintln!("Refused. Use BEGIN; first.")
             }
-            (_, "ROLLBACK") => db.execute("ROLLBACK")?,
+            (_, "ROLLBACK") => db.execute("ROLLBACK", &[])?,
             ("FAILED", _) => {
                 db.failed = true;
                 eprintln!("Refused. Use ROLLBACK; first.")
@@ -190,13 +205,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     other => other?,
                 };
                 if answer.as_deref().map(str::trim) == Some(&code) {
-                    db.execute("COMMIT")?
+                    db.execute("COMMIT", &[])?
                 } else {
                     db.failed = true;
                     eprintln!("Commit cancelled.")
                 }
             }
-            ("TX", _) if current.allowed() => db.execute(&sql)?,
+            ("TX", _) if current.allowed() => db.execute(&sql, &params)?,
             _ => {
                 db.failed = true;
                 eprintln!("Refused. Unsupported statement.")

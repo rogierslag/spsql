@@ -162,7 +162,7 @@ For unreleased builds, download the artifact for your platform from a successful
 
 ## Publish a release
 
-Push a tag in the form `vMAJOR.MINOR.PATCH`, for example `v0.2.0`. Once all three platforms pass CI, GitHub Actions publishes the six tested archives and a single `SHA256SUMS` file on GitHub Releases.
+Push a tag in the form `vMAJOR.MINOR.PATCH`, for example `v0.1.0`. The tag sets the release version for both clients. Leave the Rust package version at `0.0.1`. Once all three platforms pass CI, GitHub Actions publishes the six tested archives and a single `SHA256SUMS` file on GitHub Releases.
 
 ## Build and test
 

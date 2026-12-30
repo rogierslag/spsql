@@ -1,6 +1,7 @@
 [package]
 name = "spsql-rust"
-version = "0.2.0"
+# Git tags determine the release version. Keep this package version fixed.
+version = "0.0.1"
 edition = "2024"
 rust-version = "1.98"
 

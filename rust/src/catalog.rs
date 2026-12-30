@@ -13,13 +13,32 @@ pub fn query(line: &str) -> Option<(String, Vec<String>)> {
     let mut args = vec![name];
     let sql = match command {
         "\\du" => include_str!("../../go/catalog/roles.sql"),
+        "\\dg" => include_str!("../../go/catalog/roles.sql"),
+        "\\db" => include_str!("../../go/catalog/tablespaces.sql"),
+        "\\drg" => include_str!("../../go/catalog/memberships.sql"),
+        "\\drds" => include_str!("../../go/catalog/role_settings.sql"),
+        "\\ddp" => include_str!("../../go/catalog/default_privileges.sql"),
+        "\\dconfig" => include_str!("../../go/catalog/settings.sql"),
+        "\\dC" => include_str!("../../go/catalog/casts.sql"),
+        "\\dL" => include_str!("../../go/catalog/languages.sql"),
         "\\dn" => include_str!("../../go/catalog/schemas.sql"),
         "\\l" | "\\list" if !system => include_str!("../../go/catalog/databases.sql"),
         "\\dx" if !system => include_str!("../../go/catalog/extensions.sql"),
         _ => {
             args.push(schema.clone());
             match command {
-                "\\df" => include_str!("../../go/catalog/functions.sql"),
+                "\\df" | "\\da" | "\\dfa" | "\\dfn" | "\\dfp" | "\\dft" | "\\dfw" => {
+                    args.push(command.strip_prefix("\\df").unwrap_or("a").into());
+                    include_str!("../../go/catalog/functions.sql")
+                }
+                "\\sv" => include_str!("../../go/catalog/views.sql"),
+                "\\sf" => include_str!("../../go/catalog/routines.sql"),
+                "\\dT" => include_str!("../../go/catalog/types.sql"),
+                "\\dD" => include_str!("../../go/catalog/domains.sql"),
+                "\\do" => include_str!("../../go/catalog/operators.sql"),
+                "\\dc" => include_str!("../../go/catalog/conversions.sql"),
+                "\\dO" => include_str!("../../go/catalog/collations.sql"),
+                "\\dd" => include_str!("../../go/catalog/comments.sql"),
                 "\\dp" | "\\z" if !verbose => include_str!("../../go/catalog/privileges.sql"),
                 "\\d" if !arg.is_empty() => include_str!("../../go/catalog/describe.sql"),
                 _ => {

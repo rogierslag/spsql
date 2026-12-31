@@ -8,6 +8,7 @@ pub struct Scanner {
     depth: usize,
     first: String,
     second: String,
+    explains_execute: bool,
     pub sets_isolation: bool,
     pending_setting: bool,
     ended: bool,
@@ -26,6 +27,10 @@ impl Scanner {
         self.first.is_empty() && !self.open()
     }
     fn token(&mut self, word: &str) {
+        // EXPLAIN options can span several tokens before EXECUTE.
+        if self.first == "EXPLAIN" && word.eq_ignore_ascii_case("EXECUTE") {
+            self.explains_execute = true;
+        }
         if self.first.is_empty() {
             self.first = word.to_ascii_uppercase()
         } else if self.first == "BEGIN" && self.ended {
@@ -196,6 +201,10 @@ impl Scanner {
             "SET" => !matches!(self.second.as_str(), "TRANSACTION" | "SESSION"),
             _ => self.allowed(),
         }
+    }
+    // The SQL stays the same when the statement named by EXECUTE is replaced.
+    pub fn preparable(&self) -> bool {
+        self.bindable() && self.first != "EXECUTE" && !self.explains_execute
     }
     pub fn allowed(&self) -> bool {
         match self.first.as_str() {

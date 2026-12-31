@@ -445,6 +445,33 @@ ROLLBACK;
 """)
         assert result.returncode and result.stdout == "0\nt\n", result
 
+    result = run(r"""BEGIN;
+PREPARE inner_query AS SELECT 42;
+EXECUTE inner_query;
+EXPLAIN /* EXECUTE */ SELECT 'EXECUTE' AS "execute"
+\parse plan_query
+SELECT count(*) FROM pg_prepared_statements WHERE name = 'plan_query';
+ROLLBACK;
+""")
+    assert result.returncode == 0 and result.stdout == "42\n1\n", result
+
+    for statement in ["EXECUTE inner_query", "EXPLAIN ANALYZE EXECUTE inner_query",
+                      "EXPLAIN (ANALYZE true, VERBOSE) /* plan */ ExEcUtE inner_query"]:
+        result = run(rf"""BEGIN;
+CREATE TEMP TABLE probe(i int);
+PREPARE inner_query AS SELECT 1;
+{statement}
+\parse outer_query
+SELECT count(*) FROM pg_prepared_statements WHERE name = 'outer_query';
+DEALLOCATE inner_query;
+PREPARE inner_query AS INSERT INTO probe VALUES (42) RETURNING i;
+\bind_named outer_query
+\g
+SELECT count(*) FROM probe;
+ROLLBACK;
+""")
+        assert result.returncode and "Refused" in result.stderr and result.stdout == "0\n0\n", result
+
     for query_text in ["BEGIN", "END", "ABORT", "COMMIT AND CHAIN", "ROLLBACK",
                        "ROLLBACK TO s", "SAVEPOINT s", "RELEASE s", "PREPARE TRANSACTION 'x'"]:
         result = run(f"BEGIN;\n{query_text}\n\\parse nope\nSELECT 42;\nROLLBACK;\n")

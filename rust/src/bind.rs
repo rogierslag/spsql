@@ -76,7 +76,7 @@ impl Bindings {
                     });
                     return Ok(());
                 }
-                r"\parse" if scanner.bindable() && !name.is_empty() && args.is_empty() => {
+                r"\parse" if scanner.preparable() && !name.is_empty() && args.is_empty() => {
                     db.request(&sql, &[], Request::Prepare(&name))?;
                     if db.state() == "TX" {
                         self.prepared.insert(name, sql);

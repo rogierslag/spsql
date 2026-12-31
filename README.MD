@@ -192,7 +192,7 @@ Use these commands on separate lines in an active transaction. Unlike `psql`, sp
 
 Follow a binding immediately with `\g` or `\gx` to run it once. Use `\r` or `\reset` to discard it. Errors also clear the binding. If PostgreSQL rejects the parameters, roll back before trying again.
 
-`\parse` consumes the current query without running it. Transaction control is refused. Start with an empty buffer for `\bind_named` and `\close_prepared`. Both accept only statements prepared with `\parse` on this connection. Before executing or closing one, spsql checks its name, SQL and origin in `pg_catalog.pg_prepared_statements`. This prevents a SQL `DEALLOCATE` followed by `PREPARE` from substituting a different query. Switching databases forgets all names.
+`\parse` consumes the current query without running it. It refuses transaction control, `EXECUTE` and `EXPLAIN` with an unquoted `EXECUTE` token. Replacing the statement named by `EXECUTE` would change what runs without changing the saved SQL. Start with an empty buffer for `\bind_named` and `\close_prepared`. Both accept only statements prepared with `\parse` on this connection. Before executing or closing one, spsql checks its name, SQL and origin in `pg_catalog.pg_prepared_statements`. This prevents a SQL `DEALLOCATE` followed by `PREPARE` from substituting a different query. Switching databases forgets all names.
 
 ### Switch databases
 

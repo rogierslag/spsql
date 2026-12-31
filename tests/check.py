@@ -149,6 +149,56 @@ ROLLBACK;
             assert p.returncode == 1 and b"Incomplete export" in err and out.endswith(b"42\n"), (binary, p.returncode, out[-50:], err)
 
 
+def check_variables(binary):
+    def run(script, *args):
+        return sp.run([binary, "-qAt", *args], input=script, text=True,
+                      capture_output=True, timeout=10)
+
+    log = root / "log"
+    start = log.stat().st_size
+    result = run(r"""BEGIN;
+SET LOCAL log_statement = 'all';
+\set note 'O''Brien; COMMIT; \q'
+INSERT INTO checks VALUES (42) RETURNING i AS customer_id
+\gset
+SELECT :'customer_id'::integer, :'note', :"column" FROM users;
+SELECT 'first' || chr(10) || '\q' AS lines, '' AS blank \gset saved_
+SELECT :'saved_lines', length(:'saved_blank');
+SELECT $$:'missing'$$, ':raw', /* :bad */ 2::int; -- :missing
+SELECT count(*) FROM checks;
+ROLLBACK;
+""", "-v", "column=COMMIT;")
+    assert result.returncode == 0 and result.stdout == (
+        "42|O'Brien; COMMIT; \\q|still here\nfirst\n\\q|0\n:'missing'|:raw|2\n1\n"), result
+    statements = log.read_bytes()[start:]
+    assert statements.count(b"INSERT INTO checks VALUES (42)") == 1, statements
+    assert not re.search(rb"execute [^:]+: COMMIT", statements), statements
+    assert query("SELECT count(*) FROM checks") == "0"
+
+    value = """a'"; ROLLBACK; \\gset"""
+    result = run("", "--set", "v=" + value, "-c", "BEGIN", "-c",
+                 """SELECT :"v" FROM (SELECT :'v' AS :"v") t""", "-c", "ROLLBACK")
+    assert result.returncode == 0 and result.stdout == value + "\n", result
+    result = run("BEGIN;\nSELECT :'x';\nROLLBACK;\n", "-v", "x=old", "--set=x")
+    assert result.returncode and not result.stdout and "quoted variable" in result.stderr, result
+    for invalid in [
+        r"\gset", r"SELECT 1 AS x WHERE false \gset",
+        r"SELECT generate_series(1,2) AS x \gset", r"SELECT 1 AS x, 2 AS x \gset",
+        r'SELECT 1 AS x, 2 AS "bad-name" \gset', r"SELECT 1 AS autocommit \gset",
+        r"SELECT 1/0 AS x \gset", r"SELECT 1 AS x \gset bad-name",
+        "SELECT 1 AS x\n\\bind\n\\gset", r"SELECT 1 AS x; SELECT 2 AS x \gset",
+        r"COMMIT \gset", r"\set AUTOCOMMIT on", r"\unset ON_ERROR_STOP",
+        r"\prompt x", r"SELECT :x;", "SELECT :'absent';", r'SELECT :"absent";',
+        "\\unset x\nSELECT :'x';", "SELECT NULL AS x \\gset\nSELECT :'x';",
+    ]:
+        start = log.stat().st_size
+        result = run("BEGIN;\nSET LOCAL log_statement = 'all';\n\\set x old\n"
+                     + invalid + "\nSELECT 'stale_probe', :'x';\nROLLBACK;\n")
+        assert result.returncode and result.stderr and not result.stdout, (invalid, result)
+        assert b"stale_probe" not in log.read_bytes()[start:], invalid
+    assert run("", "-v", "AUTOCOMMIT=off").returncode
+
+
 def check_bindings(binary):
     def run(script):
         return sp.run([binary, "-qAt"], input=script, text=True, capture_output=True, timeout=10)
@@ -964,6 +1014,7 @@ for binary in clients:
     check_service_failure(binary)
     check_password_failure(binary)
     check_files(binary)
+    check_variables(binary)
     check_bindings(binary)
     check_query_buffer(binary)
     check_catalog(binary)

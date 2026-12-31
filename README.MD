@@ -56,6 +56,30 @@ Use the following commands on their own line at the prompt or on stdin. The `-c`
 
 These commands work in every transaction state. Unknown commands and unsupported arguments such as `\x auto` fail without sending SQL.
 
+### Reuse a value in several queries
+
+Look up the customer once and use the ID in the next query.
+
+```sql
+BEGIN;
+SELECT 42 AS customer_id
+\gset
+SELECT :'customer_id'::integer;
+ROLLBACK;
+```
+
+Use `\gset [prefix]` in place of the semicolon. It runs the current query once in an active transaction and stores the result without printing it. With `\gset order_`, the example sets `order_customer_id`. A NULL removes the variable. An empty string stays empty.
+
+Use `\gset` with a nonempty query buffer. It refuses transaction control and pending bindings. The query must return exactly one row. If any variable name is invalid, reserved or duplicated, all variables keep their previous values. The query itself may already have changed rows. Use `ROLLBACK;` to undo those changes.
+
+- Use `\set customer_id 42` to supply the value yourself and `\unset customer_id` to remove it. Omitting the value sets an empty string. Quote a single argument with spaces as in `\set surname 'O''Brien Smith'`.
+- At the terminal, `\prompt 'Customer ID? ' customer_id` reads one answer. Omit the message to use the variable name. Input is visible. Keep secrets out of variables as expanded SQL can appear in the query buffer and server logs.
+- Pass `-v customer_id=42` or `--set=customer_id=42` before starting a session. Repeat the option to set more variables. A name without `=` removes the variable. These options also work with `-c`.
+
+Names are case sensitive and contain ASCII letters, digits and underscores. Both clients reserve [client settings](go/reserved.txt), including `AUTOCOMMIT` and `ON_ERROR_STOP`, regardless of case.
+
+Use `:'name'` for a SQL literal and `:"name"` for one identifier. Unlike psql, spsql refuses raw `:name` and undefined variables. For an array slice, put a space after the colon as in `items[1: 2]` to keep `:2` from looking like a raw variable. Expansion happens as you enter SQL, outside quotes and comments. Values never expand into commands or further references. With piped or redirected input, a variable error, a failed `\gset` or any `\prompt` stops the script immediately so later queries cannot reuse an old value.
+
 ### Execute or describe a query
 
 Use `\g` in place of a semicolon to run the current query. Use `\gx` to expand just that result. Both accept the same SQL as the semicolon form, including the confirmation step for `COMMIT`. You can put the command at the end of the SQL or on the next line.
@@ -231,7 +255,7 @@ WHERE id = 42;
 - Inside an active transaction you can use ordinary queries, DML, DDL, savepoints, cursors, prepared statements and session settings. The clients keep an explicit list of supported commands. After an SQL error only a full `ROLLBACK;` is accepted.
 - The scanner requires `client_encoding=UTF8` and `standard_conforming_strings=on`. Changing either to an unsupported value closes the session. Use dollar quotes around procedural bodies containing semicolons.
 - Both clients stream tab-separated rows in PostgreSQL text format, escaping control characters. Memory use depends on the size of individual rows. A later error can invalidate results already displayed.
-- With piped or redirected input, the clients keep processing so you can roll back. They exit with status 1 if any statement failed, was refused, a commit was cancelled or input ended mid-statement. Interactive errors return you to the prompt.
+- With piped or redirected input, the clients normally keep processing so you can roll back. Failed database switches and variable errors stop the script. They exit with status 1 if any statement failed, was refused, a commit was cancelled or input ended mid-statement. Interactive errors return you to the prompt.
 
 ### Run a query with `-c`
 
@@ -259,7 +283,7 @@ Ending a pipe with an open transaction returns status 1, even if every query suc
 
 - SQL `COPY`, psql scripts, shell escapes, two-phase commits and transaction aliases such as `END` remain disabled.
 - The transaction guard does not validate `WHERE` clauses or replace database privileges. Sequence increments and external effects from functions can survive rollback.
-- The supported options cover common invocations. See [issue #2](https://github.com/rogierslag/spsql/issues/2) for remaining compatibility work, including `-f`, variable substitution and psql metacommands.
+- The supported options cover common invocations. See [issue #2](https://github.com/rogierslag/spsql/issues/2) for remaining compatibility work, including `-f` and additional psql metacommands.
 
 ## Security checks
 

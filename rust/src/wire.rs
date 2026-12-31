@@ -174,7 +174,7 @@ impl Wire {
         format: &crate::options::Output,
         request: Request<'_>,
     ) -> Result<Option<String>> {
-        self.exchange(sql, params, format, request, None)
+        self.exchange(sql, params, format, request, None, None)
     }
     pub fn exchange(
         &mut self,
@@ -183,6 +183,7 @@ impl Wire {
         format: &crate::options::Output,
         request: Request<'_>,
         mut copy: Option<&mut crate::files::Transfer>,
+        mut capture: Option<&mut crate::variables::Capture>,
     ) -> Result<Option<String>> {
         let mut buf = BytesMut::new();
         let describe = request == Request::Describe;
@@ -229,7 +230,8 @@ impl Wire {
         self.socket.flush()?;
         let mut out = io::BufWriter::new(format.writer());
         let mut tag = None;
-        let hidden = copy.is_some()
+        let hidden = capture.is_some()
+            || copy.is_some()
             || request == Request::Verify
             || format.hide_limits && sql == crate::TRANSACTION_LIMITS;
         let mut rows = 0;
@@ -269,6 +271,13 @@ impl Wire {
                     tag = Some(String::new());
                 }
                 Message::RowDescription(row) => {
+                    if let Some(rowset) = capture.as_mut() {
+                        let mut fields = row.fields();
+                        while let Some(field) = fields.next()? {
+                            rowset.names.push(field.name().to_owned());
+                        }
+                        continue;
+                    }
                     has_fields = true;
                     names.clear();
                     if !hidden && !format.tuples && !format.title.is_empty() {
@@ -295,6 +304,23 @@ impl Wire {
                     }
                 }
                 Message::DataRow(row) => {
+                    if let Some(rowset) = capture.as_mut() {
+                        rowset.rows += 1;
+                        if rowset.rows == 1 {
+                            let mut ranges = row.ranges();
+                            while let Some(value) = ranges.next()? {
+                                rowset.values.push(
+                                    value
+                                        .map(|range| {
+                                            std::str::from_utf8(&row.buffer()[range])
+                                                .map(str::to_owned)
+                                        })
+                                        .transpose()?,
+                                );
+                            }
+                        }
+                        continue;
+                    }
                     if hidden {
                         continue;
                     }

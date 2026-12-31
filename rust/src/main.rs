@@ -6,6 +6,7 @@ mod options;
 mod pgpass;
 mod scan;
 mod service;
+mod variables;
 mod wire;
 use scan::Scanner;
 mod db;
@@ -59,6 +60,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         mut settings,
         output,
         commands,
+        mut vars,
     }) = options::parse()?
     else {
         return Ok(());
@@ -106,6 +108,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let command = line.trim();
         let meta = !command_mode && !scanner.open() && command.starts_with('\\');
         if let Some(bound) = bindings.pending.take() {
+            if !interactive && command.split_whitespace().next() == Some(r"\gset") {
+                return Err("gset cannot execute a binding".into());
+            }
             match command {
                 r"\g" | r"\gx" => {
                     bindings.run(&mut db, bound, command == r"\gx")?;
@@ -138,6 +143,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let cmd = command.split_whitespace().next().unwrap();
             let arg = command[cmd.len()..].trim();
             match cmd {
+                r"\set" | r"\unset" | r"\prompt" => {
+                    if let Err(e) =
+                        variables::command(&mut vars, cmd, arg, interactive, &mut editor)
+                    {
+                        if !interactive {
+                            return Err(e.into());
+                        }
+                        eprintln!("Refused. {e}");
+                    }
+                    continue;
+                }
                 r"\o" | r"\out" | r"\w" | r"\write" => {
                     if let Err(e) = db.output.file_command(cmd, arg, &pending) {
                         db.failed = true;
@@ -164,7 +180,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         let catalog = if meta { catalog::query(command) } else { None };
-        if meta && catalog.is_none() && !matches!(command, "\\g" | "\\gx" | "\\gdesc") {
+        if meta
+            && catalog.is_none()
+            && command.split_whitespace().next() != Some(r"\gset")
+            && !matches!(command, "\\g" | "\\gx" | "\\gdesc")
+        {
             if let Some(target) = connect_command(command) {
                 let problem = if state != "LOCKED" || !pending.is_empty() {
                     "Switching requires LOCKED and an empty query buffer."
@@ -221,6 +241,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 \copy table TO file | FROM file  Transfer local files, optionally with CSV HEADER
 \o or \out [file]  Redirect query results or restore stdout
 \w or \write file  Save unfinished SQL
+\set name [value] | \unset name  Set or remove a user variable
+\prompt [message] name  Read a variable interactively
+\gset [prefix]  Store one result row in variables
 \g  Execute the query buffer
 \gx  Execute the query buffer with expanded output once
 \bind [value ...]  Bind text values to the current query, then use \g or \gx
@@ -285,6 +308,7 @@ Append S for system objects, + for details, x for one expanded result
             }
             continue;
         }
+        let mut prefix = None;
         let mut describe = false;
         let mut expanded = catalog.as_ref().is_some_and(|request| request.expanded);
         let (sql, params, current) = if let Some(catalog::Request { sql, params, .. }) = catalog {
@@ -293,12 +317,37 @@ Append S for system objects, + for details, x for one expanded result
             current.feed(&sql);
             (sql, params, current)
         } else {
-            let start = pending.len();
-            pending.push_str(&line);
-            pending.push('\n');
-            let (complete, end) = scanner.scan_line(&pending[start..], !command_mode);
-            if start + end < pending.len() {
-                match pending[start + end..].trim() {
+            let mut input = line;
+            input.push('\n');
+            let before = scanner.clone();
+            let mut refs = Vec::new();
+            let (mut complete, end) = scanner.scan_line(&input, !command_mode, &mut refs);
+            if refs.is_empty() {
+                pending.push_str(&input[..end]);
+            } else {
+                // Only the original input can supply a backslash command.
+                match variables::expand(&input[..end], &refs, &vars) {
+                    Ok(part) => {
+                        scanner = before;
+                        complete = scanner.feed(&part) || end < input.len();
+                        pending.push_str(&part);
+                    }
+                    Err(e) => {
+                        if !interactive {
+                            return Err(e.into());
+                        }
+                        eprintln!("Refused. {e}");
+                        pending.clear();
+                        scanner = Scanner::default();
+                        continue;
+                    }
+                }
+            }
+            if end < input.len() {
+                match input[end..].trim() {
+                    suffix if suffix.split_whitespace().next() == Some(r"\gset") => {
+                        prefix = Some(suffix[r"\gset".len()..].trim().to_owned())
+                    }
                     "\\g" => (),
                     "\\gx" => expanded = true,
                     "\\gdesc" => describe = true,
@@ -310,8 +359,7 @@ Append S for system objects, + for details, x for one expanded result
                         continue;
                     }
                 }
-                pending.truncate(start + end);
-                if scanner.empty() {
+                if prefix.is_none() && scanner.empty() {
                     db.failed = true;
                     eprintln!("Query buffer is empty.");
                     pending.clear();
@@ -332,6 +380,23 @@ Append S for system objects, + for details, x for one expanded result
             let current = std::mem::take(&mut scanner);
             (sql, vec![], current)
         };
+        if let Some(prefix) = prefix {
+            let result =
+                if state != "TX" || !current.bindable() || !variables::valid_prefix(&prefix) {
+                    Err("gset requires a query in a transaction and an optional prefix")
+                } else {
+                    db.capture(&sql)?
+                        .ok_or("gset query failed")
+                        .and_then(|row| row.apply(&mut vars, &prefix))
+                };
+            if let Err(e) = result {
+                if !interactive {
+                    return Err(e.into());
+                }
+                eprintln!("Refused. {e}");
+            }
+            continue;
+        }
         match (state, current.command()) {
             ("LOCKED", "BEGIN") if !describe => {
                 db.execute("BEGIN", &[])?;

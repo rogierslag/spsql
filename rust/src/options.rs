@@ -25,6 +25,7 @@ pub struct Output {
 pub struct Invocation {
     pub settings: Settings,
     pub output: Output,
+    pub vars: crate::variables::Variables,
     pub commands: Vec<String>,
 }
 
@@ -37,6 +38,7 @@ pub fn parse() -> Result<Option<Invocation>, String> {
             "execute one SQL statement (repeatable)",
             "SQL",
         )
+        .optmulti("v", "set", "set a user variable", "NAME=VALUE")
         .optmulti("h", "host", "host or socket directory", "HOST")
         .optmulti("p", "port", "server port", "PORT")
         .optmulti("U", "username", "database user", "USER")
@@ -113,6 +115,7 @@ pub fn parse() -> Result<Option<Invocation>, String> {
         settings,
         output,
         commands,
+        vars: crate::variables::assignments(m.opt_strs("set"))?,
     }))
 }
 

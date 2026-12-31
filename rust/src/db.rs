@@ -100,9 +100,14 @@ impl Connection {
     }
     pub fn copy(&mut self, t: &mut crate::files::Transfer) -> Result<(), String> {
         let _interrupt = crate::files::Interrupt::install().map_err(|e| e.to_string())?;
-        let result =
-            self.client
-                .exchange(&t.sql.clone(), &[], &self.output, Request::Execute, Some(t));
+        let result = self.client.exchange(
+            &t.sql.clone(),
+            &[],
+            &self.output,
+            Request::Execute,
+            Some(t),
+            None,
+        );
         let local = t.finish();
         if !t.input && (local.is_err() || !matches!(result, Ok(Some(_)))) {
             eprintln!("Incomplete export.")
@@ -116,6 +121,30 @@ impl Connection {
             None => self.failed = true,
         }
         Ok(())
+    }
+    pub fn capture(&mut self, sql: &str) -> Result<Option<crate::variables::Capture>, String> {
+        let mut capture = crate::variables::Capture::default();
+        let start = std::time::Instant::now();
+        let tag = self
+            .client
+            .exchange(
+                sql,
+                &[],
+                &self.output,
+                Request::Execute,
+                None,
+                Some(&mut capture),
+            )
+            .map_err(|e| format!("Session stopped. {e}"))?;
+        if self.output.timing {
+            println!("Time: {:.3} ms", start.elapsed().as_secs_f64() * 1000.0)
+        }
+        if let Some(tag) = tag {
+            self.record(tag);
+            Ok(Some(capture))
+        } else {
+            Ok(None)
+        }
     }
     pub fn execute(&mut self, sql: &str, params: &[String]) -> Result<(), String> {
         self.request(sql, params, Request::Execute)

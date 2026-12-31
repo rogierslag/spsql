@@ -33,6 +33,7 @@ fi
 python3 tests/check.py
 python3 tests/compatibility.py
 python3 tests/differential.py
+python3 tests/stateful.py
 python3 tests/sessions.py
 python3 tests/terminal.py
 for binary in bin/spsql-go bin/spsql-rust; do

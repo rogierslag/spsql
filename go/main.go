@@ -42,7 +42,8 @@ func run() error {
 		}
 	}()
 	var commands []string
-	dsn, err := output.connectionArgs(os.Args[1:], &commands)
+	vars := make(variables)
+	dsn, err := output.connectionArgs(os.Args[1:], &commands, vars)
 	if errors.Is(err, pflag.ErrHelp) {
 		return nil
 	}
@@ -63,7 +64,7 @@ func run() error {
 		return err
 	}
 	defer func() { db.Close(ctx) }()
-	var read func(string) (string, error)
+	var read, readValue func(string) (string, error)
 	commandMode := len(commands) > 0
 	terminalInput := readline.IsTerminal(int(os.Stdin.Fd()))
 	interactive := terminalInput && !commandMode
@@ -75,9 +76,12 @@ func run() error {
 			return err
 		}
 		defer terminal.Close()
-		read = func(prompt string) (string, error) {
+		readValue = func(prompt string) (string, error) {
 			terminal.SetPrompt(prompt)
-			line, e := terminal.Readline()
+			return terminal.Readline()
+		}
+		read = func(prompt string) (string, error) {
+			line, e := readValue(prompt)
 			if e == nil && strings.HasSuffix(prompt, "> ") && line != "" {
 				if _, connect := connectCommand(line); connect {
 					// Discard the editor's temporary copy too.
@@ -247,6 +251,9 @@ func run() error {
 				}
 				continue
 			}
+			if !interactive && meta && strings.Fields(s)[0] == "\\gset" {
+				return errors.New("gset cannot execute a binding")
+			}
 			if _, connect := connectCommand(s); !connect && s != "\\r" && s != "\\reset" {
 				failed = true
 				fmt.Fprintln(os.Stderr, "Refused. Expected \\g or \\gx after binding.")
@@ -257,6 +264,15 @@ func run() error {
 			cmd := strings.Fields(s)[0]
 			arg := strings.TrimSpace(s[len(cmd):])
 			switch cmd {
+			case "\\set", "\\unset", "\\prompt":
+				err := vars.command(cmd, arg, readValue)
+				if err != nil {
+					if !interactive {
+						return err
+					}
+					fmt.Fprintln(os.Stderr, "Refused.", err)
+				}
+				continue
 			case "\\o", "\\out", "\\w", "\\write":
 				if err := output.fileCommand(cmd, arg, pending.String()); err != nil {
 					failed = true
@@ -305,7 +321,7 @@ func run() error {
 		if meta {
 			catalog = catalogQuery(s)
 		}
-		if meta && catalog == nil && s != "\\g" && s != "\\gx" && s != "\\gdesc" {
+		if meta && catalog == nil && strings.Fields(s)[0] != "\\gset" && s != "\\g" && s != "\\gx" && s != "\\gdesc" {
 			if target, connect := connectCommand(s); connect {
 				var problem string
 				switch {
@@ -361,6 +377,9 @@ func run() error {
 \copy table TO file | FROM file  Transfer local files, optionally with CSV HEADER
 \o or \out [file]  Redirect query results or restore stdout
 \w or \write file  Save unfinished SQL
+\set name [value] | \unset name  Set or remove a user variable
+\prompt [message] name  Read a variable interactively
+\gset [prefix]  Store one result row in variables
 \g  Execute the query buffer
 \gx  Execute the query buffer with expanded output once
 \bind [value ...]  Bind text values to the current query, then use \g or \gx
@@ -418,6 +437,8 @@ Append S for system objects, + for details, x for one expanded result
 			}
 			continue
 		}
+		var capture bool
+		var prefix string
 		describe := false
 		format := output
 		if catalog != nil {
@@ -426,23 +447,47 @@ Append S for system objects, + for details, x for one expanded result
 			// Leave unfinished input alone and use the normal SQL guard below.
 			current.feed(sql)
 		} else {
-			complete, end := scan.scanLine(line, !commandMode)
-			pending.WriteString(line[:end])
-			if end < len(line) {
-				switch strings.TrimSpace(line[end:]) {
-				case "\\g":
-				case "\\gx":
-					format.expanded = true
-				case "\\gdesc":
-					describe = true
-				default:
-					failed = true
-					fmt.Fprintln(os.Stderr, "Refused. Unsupported command or arguments. Use \\? for help.")
+			var refs []int
+			before := scan
+			complete, end := scan.scanLine(line, !commandMode, &refs)
+			part := line[:end]
+			if len(refs) > 0 {
+				expanded, err := vars.expand(part, refs)
+				if err != nil {
+					if !interactive {
+						return err
+					}
+					fmt.Fprintln(os.Stderr, "Refused.", err)
 					pending.Reset()
 					scan = scanner{}
 					continue
 				}
-				if scan.first == "" {
+				part = expanded
+				scan = before
+				complete = scan.feed(part) || end < len(line)
+			}
+			pending.WriteString(part)
+			if end < len(line) {
+				suffix := strings.TrimSpace(line[end:])
+				if strings.Fields(suffix)[0] == "\\gset" {
+					capture = true
+					prefix = strings.TrimSpace(suffix[len("\\gset"):])
+				} else {
+					switch suffix {
+					case "\\g":
+					case "\\gx":
+						format.expanded = true
+					case "\\gdesc":
+						describe = true
+					default:
+						failed = true
+						fmt.Fprintln(os.Stderr, "Refused. Unsupported command or arguments. Use \\? for help.")
+						pending.Reset()
+						scan = scanner{}
+						continue
+					}
+				}
+				if !capture && scan.first == "" {
 					failed = true
 					fmt.Fprintln(os.Stderr, "Query buffer is empty.")
 					pending.Reset()
@@ -463,6 +508,34 @@ Append S for system objects, + for details, x for one expanded result
 			current = scan
 			pending.Reset()
 			scan = scanner{}
+		}
+		if capture {
+			var problem error
+			if state != "TX" || !current.bindable() || !validPrefix(prefix) {
+				problem = errors.New("gset requires a query in a transaction and an optional prefix")
+			} else {
+				start := time.Now()
+				tag, err := vars.capture(db, sql, prefix)
+				if output.timing {
+					fmt.Printf("Time: %.3f ms\n", time.Since(start).Seconds()*1000)
+				}
+				if tag != "" {
+					record(tag)
+					problem = err
+				} else if err != nil {
+					if fatal := handleError(err); fatal != nil {
+						return fatal
+					}
+					problem = errors.New("gset query failed")
+				}
+			}
+			if problem != nil {
+				if !interactive {
+					return problem
+				}
+				fmt.Fprintln(os.Stderr, "Refused.", problem)
+			}
+			continue
 		}
 		command := current.command()
 		switch {

@@ -14,7 +14,7 @@ pub struct Binding {
 }
 
 // Values are text. A doubled quote inside a quoted argument is one quote.
-fn arguments(mut input: &str) -> Option<Vec<String>> {
+pub fn arguments(mut input: &str) -> Option<Vec<String>> {
     let mut args = Vec::new();
     while !input.is_empty() {
         let mut value = String::new();

@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/pflag"
 )
@@ -21,12 +22,13 @@ type outputOptions struct {
 	hideLimits, expanded, timing  bool
 }
 
-func (output *outputOptions) connectionArgs(args []string, commands *[]string) (string, error) {
+func (output *outputOptions) connectionArgs(args []string, commands *[]string, vars variables) (string, error) {
 	flags := pflag.NewFlagSet("spsql-go", pflag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Usage: spsql-go [-c SQL]... [-qAt] [-F SEP] [-h HOST] [-p PORT] [-U USER] [-d DBNAME] [DBNAME [USER]]")
+		fmt.Fprintln(os.Stderr, "Usage: spsql-go [-v NAME=VALUE]... [-c SQL]... [-qAt] [-F SEP] [-h HOST] [-p PORT] [-U USER] [-d DBNAME] [DBNAME [USER]]")
 	}
+	assignments := flags.StringArrayP("set", "v", nil, "set a user variable")
 	flags.StringArrayVarP(commands, "command", "c", nil, "execute one SQL statement (repeatable)")
 	flags.StringP("host", "h", "", "host or socket directory")
 	flags.StringP("port", "p", "", "server port")
@@ -43,6 +45,17 @@ func (output *outputOptions) connectionArgs(args []string, commands *[]string) (
 	if *help {
 		flags.Usage()
 		return "", pflag.ErrHelp
+	}
+	for _, a := range *assignments {
+		name, value, set := strings.Cut(a, "=")
+		if !validName(name) || !utf8.ValidString(value) {
+			return "", errVariable
+		}
+		if set {
+			vars[name] = value
+		} else {
+			delete(vars, name)
+		}
 	}
 	if os.Getenv("PGHOSTADDR") != "" {
 		return "", errors.New("PGHOSTADDR is unsupported. Specify PGHOST explicitly")

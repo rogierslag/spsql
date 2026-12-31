@@ -1,5 +1,5 @@
 // Scan physical lines without rewriting SQL or splitting batches.
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone)]
 pub struct Scanner {
     quote: u8,
     escape: bool,
@@ -34,9 +34,14 @@ impl Scanner {
     }
     // Include the newline so a backslash in an escape string can consume it.
     pub fn feed(&mut self, line: &str) -> bool {
-        self.scan_line(line, false).0
+        self.scan_line(line, false, &mut Vec::new()).0
     }
-    pub fn scan_line(&mut self, line: &str, interactive: bool) -> (bool, usize) {
+    pub fn scan_line(
+        &mut self,
+        line: &str,
+        interactive: bool,
+        refs: &mut Vec<usize>,
+    ) -> (bool, usize) {
         let b = line.as_bytes();
         let mut i = 0;
         while i < b.len() {
@@ -88,6 +93,15 @@ impl Scanner {
                     }
                     b' ' | b'\t' | b'\n' | b'\r' | 12 | 11 => i += 1,
                     b'\\' if interactive => return (true, i),
+                    b':' if next == b':' => {
+                        self.token("?");
+                        i += 2
+                    }
+                    b':' if ident(next) || matches!(next, b'\'' | b'"') => {
+                        refs.push(i);
+                        self.token("?");
+                        i += 1
+                    }
                     b';' => {
                         if self.ended {
                             self.token(";")

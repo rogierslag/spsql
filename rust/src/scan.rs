@@ -144,6 +144,13 @@ impl Scanner {
             ""
         }
     }
+    pub fn bindable(&self) -> bool {
+        match self.first.as_str() {
+            "ROLLBACK" | "SAVEPOINT" | "RELEASE" => false,
+            "SET" => !matches!(self.second.as_str(), "TRANSACTION" | "SESSION"),
+            _ => self.allowed(),
+        }
+    }
     pub fn allowed(&self) -> bool {
         match self.first.as_str() {
             "ROLLBACK" => self.second == "TO",

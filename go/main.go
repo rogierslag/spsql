@@ -112,6 +112,8 @@ func run() error {
 	}
 	var pending strings.Builder
 	var scan scanner
+	var bound *binding
+	prepared := make(preparedStatements)
 	failed := false
 	finish := func() error {
 		if !interactive && db.TxStatus() != 'I' {
@@ -125,27 +127,7 @@ func run() error {
 	var tags []string
 	lastError := "No previous error."
 	var omitted int
-	exec := func(sql string, params [][]byte, output outputOptions, describe bool) error {
-		var tag string
-		start := time.Now()
-		var err error
-		if describe {
-			err = describeQuery(db, sql, output)
-		} else {
-			err = execute(db, sql, params, output, &tag)
-		}
-		if output.timing && sql != transactionLimits {
-			fmt.Printf("Time: %.3f ms\n", time.Since(start).Seconds()*1000)
-		}
-		if db.TxStatus() == 'I' {
-			tags, omitted = nil, 0
-		} else if !describe && err == nil && sql != "BEGIN" && sql != transactionLimits {
-			if len(tags) == 20 {
-				tags = tags[1:]
-				omitted++
-			}
-			tags = append(tags, safe(tag))
-		}
+	handleError := func(err error) error {
 		if err != nil {
 			var pgErr *pgconn.PgError
 			if db.IsClosed() || !errors.As(err, &pgErr) {
@@ -161,6 +143,29 @@ func run() error {
 			fmt.Fprintln(os.Stderr, safe(err.Error()))
 		}
 		return nil
+	}
+	exec := func(name, sql string, params [][]byte, output outputOptions, describe bool) error {
+		var tag string
+		start := time.Now()
+		var err error
+		if describe {
+			err = describeQuery(db, sql, output)
+		} else {
+			err = execute(db, name, sql, params, output, &tag)
+		}
+		if output.timing && sql != transactionLimits {
+			fmt.Printf("Time: %.3f ms\n", time.Since(start).Seconds()*1000)
+		}
+		if db.TxStatus() == 'I' {
+			tags, omitted = nil, 0
+		} else if !describe && err == nil && sql != "BEGIN" && sql != transactionLimits {
+			if len(tags) == 20 {
+				tags = tags[1:]
+				omitted++
+			}
+			tags = append(tags, safe(tag))
+		}
+		return handleError(err)
 	}
 	for {
 		if db.ParameterStatus("standard_conforming_strings") != "on" || db.ParameterStatus("client_encoding") != "UTF8" {
@@ -179,11 +184,12 @@ func run() error {
 		} else {
 			var e error
 			prompt := fmt.Sprintf("%s [%s]> ", label, state)
-			if pending.Len() != 0 {
+			if pending.Len() != 0 || bound != nil {
 				prompt = "... "
 			}
 			line, e = read(prompt)
 			if errors.Is(e, readline.ErrInterrupt) {
+				bound = nil
 				pending.Reset()
 				scan = scanner{}
 				continue
@@ -204,6 +210,60 @@ func run() error {
 		var current scanner
 		s := strings.TrimSpace(line)
 		meta := !commandMode && !scan.open() && strings.HasPrefix(s, "\\")
+		if bound != nil {
+			b := bound
+			bound = nil
+			if s == "\\g" || s == "\\gx" {
+				if state != "TX" {
+					failed = true
+					fmt.Fprintln(os.Stderr, "Refused. Binding requires an active transaction.")
+					continue
+				}
+				if b.name != "" {
+					ok, err := matchesPrepared(db, b.name, b.sql)
+					if err != nil {
+						if err := handleError(err); err != nil {
+							return err
+						}
+						continue
+					}
+					if !ok {
+						delete(prepared, b.name)
+						failed = true
+						fmt.Fprintln(os.Stderr, "Refused. Stale prepared statement.")
+						continue
+					}
+				}
+				format := output
+				format.expanded = format.expanded || s == "\\gx"
+				if err := exec(b.name, b.sql, b.params, format, false); err != nil {
+					return err
+				}
+				continue
+			}
+			if _, connect := connectCommand(s); !connect && s != "\\r" && s != "\\reset" {
+				failed = true
+				fmt.Fprintln(os.Stderr, "Refused. Expected \\g or \\gx after binding.")
+				continue
+			}
+		}
+		if meta {
+			cmd := strings.Fields(s)[0]
+			switch cmd {
+			case "\\bind", "\\parse", "\\bind_named", "\\close_prepared":
+				var err error
+				bound, err = prepared.command(db, cmd, strings.TrimSpace(s[len(cmd):]), pending.String(), scan)
+				pending.Reset()
+				scan = scanner{}
+				if errors.Is(err, errBinding) {
+					failed = true
+					fmt.Fprintln(os.Stderr, err)
+				} else if err := handleError(err); err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		var catalog *catalogRequest
 		if meta {
 			catalog = catalogQuery(s)
@@ -221,6 +281,7 @@ func run() error {
 					if err == nil && next.TxStatus() == 'I' && next.ParameterStatus("standard_conforming_strings") == "on" && next.ParameterStatus("client_encoding") == "UTF8" {
 						db.Close(ctx)
 						db = next
+						clear(prepared)
 						if isDSN(target) {
 							dsn = target
 						}
@@ -261,6 +322,10 @@ func run() error {
 				fmt.Println(`\?  Show commands
 \g  Execute the query buffer
 \gx  Execute the query buffer with expanded output once
+\bind [value ...]  Bind text values to the current query, then use \g or \gx
+\parse name  Prepare the current query without running it
+\bind_named name [value ...]  Bind a prepared statement, then use \g or \gx
+\close_prepared name  Close a prepared statement
 \gdesc  Describe result columns without executing the query
 Append S for system objects, + for details, x for one expanded result
 \d [pattern]  List relations or describe matches
@@ -405,11 +470,11 @@ Append S for system objects, + for details, x for one expanded result
 				continue
 			}
 		}
-		if err := exec(sql, params, format, describe); err != nil {
+		if err := exec("", sql, params, format, describe); err != nil {
 			return err
 		}
 		if sql == "BEGIN" && db.TxStatus() == 'T' {
-			if err := exec(transactionLimits, nil, output, false); err != nil {
+			if err := exec("", transactionLimits, nil, output, false); err != nil {
 				return err
 			}
 		}
@@ -421,9 +486,14 @@ func safe(s string) string {
 	return q[1 : len(q)-1]
 }
 
-func execute(db *pgconn.PgConn, sql string, params [][]byte, output outputOptions, commandTag *string) error {
+func execute(db *pgconn.PgConn, name, sql string, params [][]byte, output outputOptions, commandTag *string) error {
 	// ExecParams enforces a single statement even with zero parameters.
-	result := db.ExecParams(context.Background(), sql, params, nil, nil, nil)
+	var result *pgconn.ResultReader
+	if name != "" {
+		result = db.ExecPrepared(context.Background(), name, params, nil, nil)
+	} else {
+		result = db.ExecParams(context.Background(), sql, params, nil, nil, nil)
+	}
 	hidden := sql == transactionLimits && output.hideLimits
 	out := bufio.NewWriter(os.Stdout)
 	field := func(i int, text string) {
@@ -522,5 +592,5 @@ func describeQuery(db *pgconn.PgConn, sql string, output outputOptions) error {
 		params[i] = []byte(field.Name)
 	}
 	var tag string
-	return execute(db, `SELECT name AS "Column", pg_catalog.format_type(oid, modifier) AS "Type" FROM (VALUES `+strings.Join(values, ",")+`) AS f(pos,name,oid,modifier) ORDER BY pos`, params, output, &tag)
+	return execute(db, "", `SELECT name AS "Column", pg_catalog.format_type(oid, modifier) AS "Type" FROM (VALUES `+strings.Join(values, ",")+`) AS f(pos,name,oid,modifier) ORDER BY pos`, params, output, &tag)
 }

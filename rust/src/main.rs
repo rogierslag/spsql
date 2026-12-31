@@ -1,3 +1,4 @@
+mod bind;
 mod catalog;
 mod local;
 mod options;
@@ -76,6 +77,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut scanner = Scanner::default();
     let mut pending = String::new();
+    let mut bindings = bind::Bindings::default();
     loop {
         let state = db.state();
         let line = if command_mode {
@@ -84,7 +86,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             let prompt = if quiet && !io::stdin().is_terminal() {
                 String::new()
-            } else if pending.is_empty() {
+            } else if pending.is_empty() && bindings.pending.is_none() {
                 format!("{} [{}]> ", db.label, state)
             } else {
                 "... ".into()
@@ -93,6 +95,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(Some(line)) => line,
                 Ok(None) => break,
                 Err(ReadlineError::Interrupted) => {
+                    bindings.pending = None;
                     pending.clear();
                     scanner = Scanner::default();
                     continue;
@@ -105,6 +108,35 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         let command = line.trim();
         let meta = !command_mode && !scanner.open() && command.starts_with('\\');
+        if let Some(bound) = bindings.pending.take() {
+            match command {
+                r"\g" | r"\gx" => {
+                    bindings.run(&mut db, bound, command == r"\gx")?;
+                    continue;
+                }
+                r"\r" | r"\reset" => (),
+                _ if connect_command(command).is_some() => (),
+                _ => {
+                    db.failed = true;
+                    eprintln!(r"Refused. Expected \g or \gx after binding.");
+                    continue;
+                }
+            }
+        }
+        if meta
+            && matches!(
+                command.split_whitespace().next(),
+                Some(r"\bind" | r"\parse" | r"\bind_named" | r"\close_prepared")
+            )
+        {
+            bindings.command(
+                &mut db,
+                command,
+                std::mem::take(&mut pending),
+                std::mem::take(&mut scanner),
+            )?;
+            continue;
+        }
         let catalog = if meta { catalog::query(command) } else { None };
         if meta && catalog.is_none() && !matches!(command, "\\g" | "\\gx" | "\\gdesc") {
             if let Some(target) = connect_command(command) {
@@ -125,6 +157,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     if let Ok(config) = config
                         && db.switch(config).is_ok()
                     {
+                        bindings = bind::Bindings::default();
                         if let Some(new) = replacement {
                             settings = new
                         }
@@ -160,6 +193,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     r"\?  Show commands
 \g  Execute the query buffer
 \gx  Execute the query buffer with expanded output once
+\bind [value ...]  Bind text values to the current query, then use \g or \gx
+\parse name  Prepare the current query without running it
+\bind_named name [value ...]  Bind a prepared statement, then use \g or \gx
+\close_prepared name  Close a prepared statement
 \gdesc  Describe result columns without executing the query
 Append S for system objects, + for details, x for one expanded result
 \d [pattern]  List relations or describe matches

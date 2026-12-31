@@ -122,7 +122,11 @@ impl Connection {
         }
         Ok(())
     }
-    pub fn capture(&mut self, sql: &str) -> Result<Option<crate::variables::Capture>, String> {
+    pub fn capture(
+        &mut self,
+        sql: &str,
+        review: bool,
+    ) -> Result<Option<crate::variables::Capture>, String> {
         let mut capture = crate::variables::Capture::default();
         let start = std::time::Instant::now();
         let tag = self
@@ -136,11 +140,13 @@ impl Connection {
                 Some(&mut capture),
             )
             .map_err(|e| format!("Session stopped. {e}"))?;
-        if self.output.timing {
+        if review && self.output.timing {
             println!("Time: {:.3} ms", start.elapsed().as_secs_f64() * 1000.0)
         }
         if let Some(tag) = tag {
-            self.record(tag);
+            if review {
+                self.record(tag);
+            }
             Ok(Some(capture))
         } else {
             Ok(None)
@@ -182,7 +188,10 @@ impl Connection {
                     self.tags.clear();
                     self.omitted = 0;
                 } else if let Some(tag) = tag
-                    && matches!(request, Request::Execute | Request::Named(_))
+                    && matches!(
+                        request,
+                        Request::Execute | Request::Password | Request::Named(_)
+                    )
                     && tag != "BEGIN"
                     && sql != crate::TRANSACTION_LIMITS
                 {

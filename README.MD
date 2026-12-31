@@ -47,6 +47,7 @@ Use the following commands on their own line at the prompt or on stdin. The `-c`
 | `\echo`, `\qecho`, `\warn` | Print literal text to stdout, the current result destination or stderr, respectively. Use `-n` to omit the newline. No variable or shell expansion. |
 | `\a`, `\t [on\|off]`, `\f text`, `\C text` | Toggle unaligned output, toggle tuples only, set the field separator or set a title. Use `\C` to clear it. |
 | `\pset` | List settings. Set `format` (aligned or unaligned), `fieldsep`, `title`, `null`, `tuples_only`, `expanded` or `footer`. Boolean settings accept on/off or toggle. Aligned uses the usual streaming tab format. Footer controls unaligned row counts. Other formats and options are refused. |
+| `\password [role]` | Change a role password at the terminal inside a transaction. |
 | `\conninfo` | Print the environment, user, endpoint and database from the prompt. |
 | `\p`, `\print` | Show unfinished SQL with control characters escaped. |
 | `\r`, `\reset` | Discard unfinished SQL. |
@@ -193,6 +194,22 @@ Use these commands on separate lines in an active transaction. Unlike `psql`, sp
 Follow a binding immediately with `\g` or `\gx` to run it once. Use `\r` or `\reset` to discard it. Errors also clear the binding. If PostgreSQL rejects the parameters, roll back before trying again.
 
 `\parse` consumes the current query without running it. It refuses transaction control, `EXECUTE` and `EXPLAIN` with an unquoted `EXECUTE` token. Replacing the statement named by `EXECUTE` would change what runs without changing the saved SQL. Start with an empty buffer for `\bind_named` and `\close_prepared`. Both accept only statements prepared with `\parse` on this connection. Before executing or closing one, spsql checks its name, SQL and origin in `pg_catalog.pg_prepared_statements`. This prevents a SQL `DEALLOCATE` followed by `PREPARE` from substituting a different query. Switching databases forgets all names.
+
+### Change a role password
+
+Typing a password in an `ALTER ROLE` statement can leave it in history and PostgreSQL logs. Use `\password` on its own line with an empty query buffer. Unlike psql, spsql requires an interactive terminal and an open transaction.
+
+```sql
+BEGIN;
+\password
+COMMIT;
+```
+
+By default this changes the current role, including after `SET ROLE`. Use `\password reporting` for a named role. Names are case-sensitive. Double-quote names with spaces or punctuation, as in `\password "Report Reader"`. Write a literal double quote as `""`.
+
+Enter the new password twice. Neither entry appears on screen or in history. An empty entry, a mismatch, Ctrl-C or Ctrl-D cancels the change. Review the `ALTER ROLE` tag and enter the usual commit code to apply it, or use `ROLLBACK;` to discard it.
+
+Both clients generate the SCRAM-SHA-256 verifier locally. They require `password_encryption = 'scram-sha-256'` and 4,096 to 1,000,000 SCRAM iterations. They use 4,096 on servers without `scram_iterations`. They refuse passwords that fail SASLprep and never send the plaintext password. PostgreSQL statement and error logs can still contain the verifier, even after a rollback. Protect those logs as credentials.
 
 ### Switch databases
 

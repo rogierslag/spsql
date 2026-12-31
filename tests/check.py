@@ -1417,6 +1417,140 @@ def check_streaming(binary):
     print(binary.name, "streams results")
 
 
+def check_role_password(binary):
+    import fcntl
+    import pty
+    import secrets
+    import struct
+    import termios
+    import time
+
+    piped = sp.run([binary], input=b"BEGIN;\n\\password\nROLLBACK;\n",
+                   capture_output=True, timeout=5)
+    assert piped.returncode and b"interactive terminal" in piped.stderr
+    role = 'Password "tester'
+    identifier = '"' + role.replace('"', '""') + '"'
+    command = b"\\password " + identifier.encode()
+    password, other = (secrets.token_hex(24).encode() for _ in range(2))
+    log = root / "log"
+    start = log.stat().st_size
+    master, slave = pty.openpty()
+    original = termios.tcgetattr(slave)
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 200, 0, 0))
+    transcript = bytearray()
+    pending = b""
+
+    def expect(marker):
+        nonlocal pending
+        deadline = time.monotonic() + 6
+        while marker not in pending:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0 and select.select([master], [], [], remaining)[0], marker
+            chunk = os.read(master, 8192)
+            assert chunk
+            transcript.extend(chunk)
+            pending += chunk
+        before, pending = pending.split(marker, 1)
+        return before
+
+    def send(line, marker=b"[TX]>"):
+        os.write(master, line + b"\r")
+        return expect(marker)
+
+    def enter(cmd, first, second):
+        send(cmd, b"New password: ")
+        assert not termios.tcgetattr(slave)[3] & termios.ECHO
+        send(first, b"Repeat password: ")
+        assert not termios.tcgetattr(slave)[3] & termios.ECHO
+        os.write(master, second)
+
+    def login(value):
+        env = dict(os.environ, PGHOST="127.0.0.1", PGSSLMODE="require",
+                   PGUSER=role, PGPASSWORD=value.decode())
+        result = sp.run(["psql", "-XAtw", "-c", "SELECT current_user"],
+                        env=env, capture_output=True, timeout=5)
+        if result.returncode:
+            assert b"password authentication failed" in result.stderr
+            return False
+        return result.stdout.strip() == role.encode()
+
+    query(f"CREATE ROLE {identifier} LOGIN")
+    try:
+        with sp.Popen([binary], stdin=slave, stdout=slave, stderr=slave,
+                      env=dict(os.environ, TERM="xterm")) as p:
+            try:
+                expect(b"[LOCKED]>")
+                send(command, b"Refused.")
+                expect(b"[LOCKED]>")
+                send(b"BEGIN;")
+                send(b"SET LOCAL log_statement = 'all';", b"\nSET\r")
+                expect(b"[TX]>")
+                send(b"\\password one two", b"Refused.")
+                expect(b"[TX]>")
+                send(b"SET LOCAL password_encryption = 'md5';", b"\nSET\r")
+                expect(b"[TX]>")
+                send(command, b"Unsupported role or SCRAM settings")
+                expect(b"[TX]>")
+                send(b"SET LOCAL password_encryption = 'scram-sha-256';", b"\nSET\r")
+                expect(b"[TX]>")
+                for answer in (other + b"\r", b"\x03", b"\x04"):
+                    enter(command, password, answer)
+                    assert b"cancelled" in expect(b"[TX]>")
+                send(command, b"New password: ")
+                p.send_signal(signal.SIGINT)
+                assert b"cancelled" in expect(b"[TX]>")
+                assert b"ALTER ROLE" not in log.read_bytes()[start:]
+                enter(command, password, password + b"\r")
+                assert b"ALTER ROLE" in expect(b"[TX]>")
+                send(b"ROLLBACK;", b"[LOCKED]>")
+                assert not login(password)
+                send(b"BEGIN;")
+                send(b"SET LOCAL log_statement = 'all';", b"\nSET\r")
+                expect(b"[TX]>")
+                send(b"SET LOCAL ROLE " + identifier.encode() + b";", b"\nSET\r")
+                expect(b"[TX]>")
+                enter(b"\\password", password, password + b"\r")
+                assert b"ALTER ROLE" in expect(b"[TX]>")
+                assert not login(password)
+                review = send(b"COMMIT;", b"Type the code to commit: ")
+                assert b"ALTER ROLE" in review and b"SELECT 1" not in review
+                code = re.search(rb"Commit code: ([0-9a-f]{8})", review)
+                assert code
+                send(code[1], b"[LOCKED]>")
+                assert login(password) and not login(other)
+                send(b"BEGIN;")
+                enter(b"\\password nonexistent_role", other, other + b"\r")
+                assert b"Password change failed" in expect(b"[FAILED]>")
+                send(b"\\errverbose", b"Password change failed")
+                expect(b"[FAILED]>")
+                send(command, b"Refused.")
+                expect(b"[FAILED]>")
+                send(b"ROLLBACK;", b"[LOCKED]>")
+                os.write(master, b"\\q\r")
+                deadline = time.monotonic() + 5
+                while p.poll() is None:
+                    assert time.monotonic() < deadline
+                    if select.select([master], [], [], 0.1)[0]:
+                        transcript.extend(os.read(master, 8192))
+                assert p.returncode == 0
+                restored = termios.tcgetattr(slave)
+                # macOS can mark pending input when switching back to canonical mode.
+                restored[3] &= ~getattr(termios, "PENDIN", 0)
+                assert restored == original
+            finally:
+                if p.poll() is None:
+                    p.kill()
+        logged = log.read_bytes()[start:]
+        assert b"SCRAM-SHA-256$" in logged
+        assert b"SCRAM-SHA-256$" not in transcript
+        for secret in (password, other):
+            assert secret not in transcript and secret not in logged
+    finally:
+        os.close(master)
+        os.close(slave)
+        query(f"DROP ROLE {identifier}")
+
+
 def check_password_failure(binary):
     root = Path(os.environ["PGHOST"])
     password = (root / "password").read_text().strip()
@@ -1458,6 +1592,7 @@ clients = [bin_dir / "spsql-go", bin_dir / "spsql-rust"]
 check_script_output(clients)
 for binary in clients:
     check_service_failure(binary)
+    check_role_password(binary)
     check_password_failure(binary)
     check_refusals(binary)
     check_files(binary)

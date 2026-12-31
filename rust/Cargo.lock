@@ -487,6 +487,7 @@ dependencies = [
 name = "spsql-rust"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "bytes",
  "fallible-iterator",
  "getopts",
@@ -495,8 +496,10 @@ dependencies = [
  "postgres-client",
  "postgres-protocol",
  "regex-lite",
+ "ring",
  "rustls",
  "rustyline",
+ "stringprep",
 ]
 
 [[package]]

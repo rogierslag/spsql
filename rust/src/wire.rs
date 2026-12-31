@@ -24,6 +24,7 @@ pub enum Request<'a> {
     Named(&'a str),
     Close(&'a str),
     Verify,
+    Password,
 }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -194,7 +195,7 @@ impl Wire {
                 frontend::parse("", sql, [], &mut buf)?;
                 frontend::describe(b'S', "", &mut buf)?;
             }
-            Request::Execute | Request::Verify | Request::Named(_) => {
+            Request::Execute | Request::Password | Request::Verify | Request::Named(_) => {
                 let name = if let Request::Named(name) = request {
                     name
                 } else {
@@ -426,6 +427,12 @@ impl Wire {
                         sync_pending = false;
                     }
                     tag = None;
+                    // Server details may contain the entire ALTER ROLE statement.
+                    if request == Request::Password {
+                        self.last_error = "Password change failed.".into();
+                        writeln!(io::stderr(), "{}", self.last_error)?;
+                        continue;
+                    }
                     self.last_error.clear();
                     let mut fields = error.fields();
                     while let Some(field) = fields.next()? {

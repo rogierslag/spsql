@@ -121,12 +121,28 @@ func run() error {
 	var scan scanner
 	var bound *binding
 	prepared := make(preparedStatements)
-	failed := false
+	var scripts scriptInput
+	if !commandMode && !interactive {
+		info, err := os.Stdin.Stat()
+		if err != nil {
+			return err
+		}
+		scripts.scripted = info.Mode().IsRegular()
+	}
+	defer func() {
+		for len(scripts.files) > 0 {
+			scripts.pop()
+		}
+	}()
+	failed, hadFailure := false, false
 	finish := func() error {
+		if err := scripts.finish(); err != nil {
+			return err
+		}
 		if !interactive && db.TxStatus() != 'I' {
 			return errors.New("uncommitted transaction at end of input, disconnecting")
 		}
-		if !interactive && (failed || scan.first != "" || scan.open()) {
+		if !interactive && (hadFailure || scan.first != "" || scan.open()) {
 			return errors.New("input failed or incomplete")
 		}
 		return nil
@@ -185,8 +201,31 @@ func run() error {
 		if db.IsClosed() || state == "" {
 			return errors.New("connection unavailable")
 		}
+		inFile := len(scripts.files) > 0
+		if failed {
+			if inFile {
+				return errors.New("included script failed")
+			}
+			hadFailure, failed = true, false
+		}
 		var line string
-		if commandMode {
+		if inFile {
+			var e error
+			line, e = scripts.read()
+			if e == io.EOF {
+				if err := scripts.finish(); err != nil {
+					return err
+				}
+				if pending.Len() != 0 || bound != nil {
+					return errors.New("incomplete included script")
+				}
+				scripts.pop()
+				continue
+			}
+			if e != nil {
+				return e
+			}
+		} else if commandMode {
 			if len(commands) == 0 {
 				return finish()
 			}
@@ -220,6 +259,41 @@ func run() error {
 		var current scanner
 		s := strings.TrimSpace(line)
 		meta := !commandMode && !scan.open() && strings.HasPrefix(s, "\\")
+		if !commandMode && !scripts.active() {
+			if scripts.skipped.open() || !meta {
+				scripts.skipped.feed(line)
+				continue
+			}
+			scripts.skipped = scanner{}
+		}
+		if meta {
+			cmd := strings.Fields(s)[0]
+			arg := strings.TrimSpace(s[len(cmd):])
+			if scripts.key != "" {
+				if cmd == "\\unrestrict" && arg == scripts.key {
+					scripts.key = ""
+				} else {
+					failed = true
+					fmt.Fprintln(os.Stderr, "Refused. Restricted mode.")
+				}
+				continue
+			}
+			if handled, err := scripts.control(cmd, arg, vars, pending.Len() != 0 || bound != nil); handled {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+			if !scripts.active() {
+				continue
+			}
+			if inFile {
+				switch cmd {
+				case "\\c", "\\connect", "\\prompt", "\\quit", "\\q":
+					return errors.New("command unavailable in included scripts")
+				}
+			}
+		}
 		if bound != nil {
 			b := bound
 			bound = nil
@@ -251,7 +325,7 @@ func run() error {
 				}
 				continue
 			}
-			if !interactive && meta && strings.Fields(s)[0] == "\\gset" {
+			if (!interactive || inFile) && meta && strings.Fields(s)[0] == "\\gset" {
 				return errors.New("gset cannot execute a binding")
 			}
 			if _, connect := connectCommand(s); !connect && s != "\\r" && s != "\\reset" {
@@ -267,7 +341,7 @@ func run() error {
 			case "\\set", "\\unset", "\\prompt":
 				err := vars.command(cmd, arg, readValue)
 				if err != nil {
-					if !interactive {
+					if !interactive || inFile {
 						return err
 					}
 					fmt.Fprintln(os.Stderr, "Refused.", err)
@@ -350,7 +424,7 @@ func run() error {
 					}
 					problem = "Could not connect to the requested database."
 				}
-				if !interactive {
+				if !interactive || inFile {
 					return errors.New(problem)
 				}
 				fmt.Fprintln(os.Stderr, problem, "Connection unchanged.")
@@ -377,6 +451,10 @@ func run() error {
 \copy table TO file | FROM file  Transfer local files, optionally with CSV HEADER
 \o or \out [file]  Redirect query results or restore stdout
 \w or \write file  Save unfinished SQL
+\i or \include file  Run a file from the working directory
+\ir or \include_relative file  Resolve relative to the including file
+\if boolean | \elif boolean | \else | \endif  Select a branch
+\restrict key | \unrestrict key  Disable or restore backslash commands
 \set name [value] | \unset name  Set or remove a user variable
 \prompt [message] name  Read a variable interactively
 \gset [prefix]  Store one result row in variables
@@ -450,11 +528,18 @@ Append S for system objects, + for details, x for one expanded result
 			var refs []int
 			before := scan
 			complete, end := scan.scanLine(line, !commandMode, &refs)
+			if end < len(line) && scripts.key != "" {
+				failed = true
+				fmt.Fprintln(os.Stderr, "Refused. Restricted mode.")
+				pending.Reset()
+				scan = scanner{}
+				continue
+			}
 			part := line[:end]
 			if len(refs) > 0 {
 				expanded, err := vars.expand(part, refs)
 				if err != nil {
-					if !interactive {
+					if !interactive || inFile {
 						return err
 					}
 					fmt.Fprintln(os.Stderr, "Refused.", err)
@@ -530,7 +615,7 @@ Append S for system objects, + for details, x for one expanded result
 				}
 			}
 			if problem != nil {
-				if !interactive {
+				if !interactive || inFile {
 					return problem
 				}
 				fmt.Fprintln(os.Stderr, "Refused.", problem)
@@ -553,6 +638,11 @@ Append S for system objects, + for details, x for one expanded result
 			fmt.Fprintln(os.Stderr, "Refused. Use ROLLBACK; first.")
 			continue
 		case !describe && command == "COMMIT":
+			if inFile || scripts.scripted && !interactive {
+				failed = true
+				fmt.Fprintln(os.Stderr, "Refused. Cannot confirm a script commit.")
+				continue
+			}
 			// Command tags contain counts without retaining SQL or literal values.
 			var review strings.Builder
 			fmt.Fprintf(&review, "Commit on %s\nExecuted statements (including any rolled back to savepoints)\n", label)

@@ -21,19 +21,31 @@ var copyPattern string
 var copySyntax = regexp.MustCompile(strings.TrimSpace(copyPattern))
 var pathSyntax = regexp.MustCompile("^[a-zA-Z0-9_./+ -]+$")
 
-func localFile(arg string, input bool) (*os.File, error) {
+func localPath(arg string) (string, error) {
 	path := arg
 	if len(arg) >= 2 && arg[0] == '\'' && arg[len(arg)-1] == '\'' {
 		path = arg[1 : len(arg)-1]
 	} else if strings.Contains(arg, " ") {
-		return nil, errors.New("quote filenames containing spaces")
+		return "", errors.New("quote filenames containing spaces")
 	}
 	if !pathSyntax.MatchString(path) || path == "-" || strings.TrimSpace(path) == "" {
-		return nil, errors.New("expected a local filename")
+		return "", errors.New("expected a local filename")
+	}
+	return path, nil
+}
+
+func localFile(arg string, input bool) (*os.File, error) {
+	path, err := localPath(arg)
+	if err != nil {
+		return nil, err
 	}
 	if !input {
 		return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	}
+	return openInput(path)
+}
+
+func openInput(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err

@@ -857,7 +857,7 @@ def check_transaction_safety(binary):
         for command in ["COMMIT", "ROLLBACK TO s", "BEGIN", write[:-1]]:
             check(f"BEGIN;\n{change}\nSAVEPOINT s;\nSELECT 1/0;\n{command}{terminator}\n"
                   f"ROLLBACK;\nBEGIN;\n{observe}\nROLLBACK;\n", "1\n", "Refused. Use ROLLBACK")
-        for answer in ["wrong", "", write]:
+        for answer in ["wrong", "", write, r"SELECT '\c space db';", r"/* \connect space db */"]:
             check(f"BEGIN;\n{change}\nCOMMIT{terminator}\n{answer}\n{observe}\nROLLBACK;\n",
                   "2\n", "Commit cancelled")
 
@@ -874,6 +874,13 @@ def check_transaction_safety(binary):
         for switch in [r"\c space db", r"\connect missing_database"]:
             check(f"BEGIN;\n{pending}\n{switch}\n{write}\nROLLBACK;\n", error="Switching requires")
 
+    # A missed switch must stop the pipe before any SQL runs on the old connection.
+    for alias in [r"\c", r"\connect"]:
+        tail = f"{alias} space db\nBEGIN;\nSELECT current_database();\n{write}\nROLLBACK;\n"
+        check("/* report */ " + tail)
+        for prefix in ["", "/* report */ "]:
+            check("BEGIN;\nCOMMIT;\n" + prefix + tail, error="Commit cancelled")
+
     # A switch-looking line inside SQL is data, including during a multiline paste.
     check("BEGIN;\nSELECT length($body$\n\\connect space db\n$body$);\n"
           "/*\n\\c missing_database\n*/ SELECT current_database();\nROLLBACK;\n",
@@ -883,7 +890,7 @@ def check_transaction_safety(binary):
 
 def check_open_issues(clients):
     # Keep running the reproducers in CI. Only the exact known outcomes are
-    # tolerated. Run SPSQL_STRICT=1 make test to require all four fixes.
+    # tolerated. Run SPSQL_STRICT=1 make test to require all fixes.
     known = []
 
     def expect(issue, client, actual, expected, existing):
@@ -896,16 +903,6 @@ def check_open_issues(clients):
     for binary in clients:
         def run(script, flags="-qAt"):
             return sp.run([binary, flags], input=script, text=True, capture_output=True, timeout=8)
-
-        for alias in [r"\c", r"\connect"]:
-            for issue, prefix in [(38, "/* report */ "), (39, "BEGIN;\nCOMMIT;\n")]:
-                query("ALTER SEQUENCE safety_probe RESTART WITH 10")
-                result = run(f"{prefix}{alias} space db\nBEGIN;\nSELECT current_database();\n"
-                             "UPDATE safety_row SET i = nextval('safety_probe');\nROLLBACK;\n")
-                assert result.returncode == 1 and result.stderr, result
-                assert query("SELECT i FROM safety_row") == "1", result
-                actual = result.stdout, query("SELECT is_called FROM safety_probe")
-                expect(issue, f"{binary.name} {alias}", actual, ("", "f"), ("spsql_test\n", "t"))
 
         result = run("BEGIN;\nSET TRANSACTION ISOLATION LEVEL SERIALIZABLE;\n"
                      "SHOW transaction_isolation;\nROLLBACK;\n")

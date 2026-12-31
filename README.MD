@@ -280,6 +280,10 @@ Both clients use a single connection and the extended query protocol, even for S
 
 Go uses pgx with `PgConn.TxStatus` and `ExecParams`. Rust uses `postgres-client` for connection setup, `rustls` for TLS and `postgres-protocol` to read rows and the transaction status from PostgreSQL's `ReadyForQuery` message.
 
+To run one transaction at serializable isolation, use `BEGIN ISOLATION LEVEL SERIALIZABLE;`. You can also specify `REPEATABLE READ`, `READ COMMITTED` or `READ UNCOMMITTED`. The next plain `BEGIN;` uses the session default.
+
+Choose the isolation level in `BEGIN`. Both clients immediately run a query to set the timeouts. They refuse a later `SET TRANSACTION ISOLATION LEVEL` locally and leave the current transaction open with its original isolation level.
+
 Each BEGIN sets local limits of 5 seconds for lock acquisition, 60 seconds per statement and 5 minutes idle in a transaction. The clients retain shorter server limits. Use `PGOPTIONS` for shorter values, for example `PGOPTIONS='-c lock_timeout=1s' ./bin/spsql-go`. These settings apply to the transaction and can be changed by SQL functions. The prompt shows the last server response. An idle disconnect may only become visible on the next query.
 
 ## Input and output

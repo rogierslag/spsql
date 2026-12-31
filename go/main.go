@@ -200,7 +200,7 @@ func run() error {
 		}
 		if db.TxStatus() == 'I' {
 			tags, omitted = nil, 0
-		} else if !describe && err == nil && sql != "BEGIN" && sql != transactionLimits {
+		} else if !describe && err == nil && tag != "BEGIN" && sql != transactionLimits {
 			record(tag)
 		}
 		return handleError(err)
@@ -673,13 +673,17 @@ Append S for system objects, + for details, x for one expanded result
 		}
 		command := current.command()
 		switch {
+		case state != "FAILED" && !describe && current.setsIsolation:
+			failed = true
+			fmt.Fprintln(os.Stderr, "Refused. spsql runs a timeout query immediately after BEGIN. Set isolation when starting a new transaction, for example BEGIN ISOLATION LEVEL SERIALIZABLE;")
+			continue
 		case state == "LOCKED":
-			if describe || command != "BEGIN" {
+			sql = current.begin()
+			if describe || sql == "" {
 				failed = true
 				fmt.Fprintln(os.Stderr, "Refused. Use BEGIN; first.")
 				continue
 			}
-			sql = "BEGIN"
 		case !describe && command == "ROLLBACK":
 			sql = "ROLLBACK"
 		case state == "FAILED":
@@ -755,7 +759,7 @@ Append S for system objects, + for details, x for one expanded result
 		if err := exec("", sql, params, format, describe); err != nil {
 			return err
 		}
-		if sql == "BEGIN" && db.TxStatus() == 'T' {
+		if state == "LOCKED" && db.TxStatus() == 'T' {
 			if err := exec("", transactionLimits, nil, output, false); err != nil {
 				return err
 			}

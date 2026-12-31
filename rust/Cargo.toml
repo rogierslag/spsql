@@ -14,6 +14,8 @@ postgres-client = { version = "0.1.6", features = ["blocking", "rustls"] }
 rustyline = { version = "19", default-features = false }
 getopts = "0.2"
 percent-encoding = "2"
+regex-lite = "0.1"
+libc = "0.2"
 
 [profile.release]
 strip = true

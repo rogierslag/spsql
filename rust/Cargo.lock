@@ -385,6 +385,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
+name = "regex-lite"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -484,9 +490,11 @@ dependencies = [
  "bytes",
  "fallible-iterator",
  "getopts",
+ "libc",
  "percent-encoding",
  "postgres-client",
  "postgres-protocol",
+ "regex-lite",
  "rustls",
  "rustyline",
 ]

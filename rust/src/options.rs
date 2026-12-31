@@ -20,6 +20,8 @@ pub struct Output {
     pub unaligned: bool,
     pub raw: bool,
     pub separator: String,
+    pub record_separator: String,
+    pub csv: bool,
 }
 
 pub enum Action {
@@ -58,6 +60,10 @@ pub fn parse() -> Result<Option<Invocation>, String> {
         .optflagmulti("q", "quiet", "suppress status messages")
         .optflagmulti("t", "tuples-only", "omit column names")
         .optflagmulti("A", "no-align", "unaligned output")
+        .optflagmulti("", "csv", "CSV output")
+        .optmulti("R", "record-separator", "record separator", "SEP")
+        .optflagmulti("0", "record-separator-zero", "NUL between records")
+        .optflagmulti("z", "field-separator-zero", "NUL between fields")
         .optmulti("F", "field-separator", "column separator", "SEP")
         .optflagmulti("", "help", "show help");
     let m = flags
@@ -97,7 +103,16 @@ pub fn parse() -> Result<Option<Invocation>, String> {
         host,
         port,
     };
-    let unaligned = m.opt_present("no-align");
+    let last = |name: &str| m.opt_positions(name).last().copied();
+    let csv = last("csv") > last("no-align");
+    let unaligned = csv || m.opt_present("no-align");
+    let separator = |name: &str, zero: &str, default: &str| {
+        if last(zero) > last(name) {
+            String::from("\0")
+        } else {
+            m.opt_strs(name).pop().unwrap_or_else(|| default.into())
+        }
+    };
     let mut ordered: Vec<_> = m
         .opt_strs_pos("command")
         .into_iter()
@@ -115,19 +130,22 @@ pub fn parse() -> Result<Option<Invocation>, String> {
         file: None,
         title: String::new(),
         null: None,
-        custom_separator: m.opt_present("field-separator"),
+        custom_separator: m.opt_present("field-separator") || m.opt_present("field-separator-zero"),
         footer: true,
         quiet,
         expanded: false,
         timing: false,
-        hide_limits: quiet || !actions.is_empty(),
+        hide_limits: quiet || !actions.is_empty() || (unaligned && !io::stdin().is_terminal()),
         tuples: m.opt_present("tuples-only"),
         unaligned,
         raw: unaligned && !io::stdout().is_terminal(),
-        separator: m
-            .opt_strs("field-separator")
-            .pop()
-            .unwrap_or_else(|| if unaligned { "|" } else { "\t" }.into()),
+        csv,
+        separator: separator(
+            "field-separator",
+            "field-separator-zero",
+            if unaligned { "|" } else { "\t" },
+        ),
+        record_separator: separator("record-separator", "record-separator-zero", "\n"),
     };
     let (vars, stop_on_error) = crate::variables::assignments(m.opt_strs("set"))?;
     Ok(Some(Invocation {

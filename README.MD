@@ -345,6 +345,17 @@ printf 'BEGIN;\nSELECT current_database(), current_user;\nROLLBACK;\n' | ./bin/s
 
 With piped input, `-q` suppresses prompts and status output. Errors and commit challenges go to stderr. Use `-A` for unaligned output, `-t` to omit headers and row counts, and `-F` to choose a separator. Unaligned output uses `|` by default and represents NULL as an empty field. When redirected, unaligned output includes literal delimiters and newlines in values. It does not quote CSV fields.
 
+Use `-R` or `--record-separator` between unaligned records. The last record still ends with a newline. With `-0` (`--record-separator-zero`), every record ends with a NUL byte. Use `-z` (`--field-separator-zero`) for NUL between fields.
+
+For a CSV file, use `--csv` and redirect stdout. Both clients quote commas, double quotes and line breaks in column names and values. As in psql, NULL and an empty string both produce empty fields. Add `-t` to skip the header. CSV uses a comma and a newline regardless of `-F` and `-R`.
+
+```sh
+./bin/spsql-go -q --csv -c BEGIN -c 'SELECT current_database(), current_user' -c ROLLBACK > users.csv
+./bin/spsql-rust -qAt -R ' / ' -c BEGIN -c 'SELECT generate_series(1,3)' -c ROLLBACK
+```
+
+The default aligned mode streams tab-separated text with escaped controls and `<NULL>` for NULL. It omits psql's column padding and borders. When writing directly to a terminal, both clients escape control characters even in CSV and unaligned mode.
+
 Ending a pipe with an open transaction returns status 1, even if every query succeeded. PostgreSQL discards uncommitted changes when the connection closes. End a read-only session with `ROLLBACK;`.
 
 ## Limits

@@ -238,8 +238,36 @@ impl Wire {
         let mut names = Vec::new();
         let mut values = Vec::new();
         let mut has_fields = false;
+        let csv = format.csv && !format.expanded;
+        let separator = if csv { "," } else { &format.separator };
+        // A custom -R goes between records. Only -0 also changes the final newline.
+        let custom =
+            format.unaligned && !format.expanded && !csv && format.record_separator != "\n";
+        let mut pending_record = false;
         let field_text = |out: &mut dyn Write, text: &str| -> io::Result<()> {
-            if format.raw || (format.file.is_some() && format.unaligned) {
+            let raw = format.raw || (format.file.is_some() && format.unaligned);
+            if csv {
+                let escaped;
+                let text = if raw {
+                    text
+                } else {
+                    // Preserve CSV punctuation while escaping terminal controls.
+                    escaped = text.chars().fold(String::new(), |mut s, c| {
+                        if c.is_control() {
+                            s.extend(c.escape_debug())
+                        } else {
+                            s.push(c)
+                        }
+                        s
+                    });
+                    &escaped
+                };
+                if text == r"\." || text.contains([',', '"', '\r', '\n']) {
+                    write!(out, "\"{}\"", text.replace('"', "\"\""))
+                } else {
+                    out.write_all(text.as_bytes())
+                }
+            } else if raw {
                 out.write_all(text.as_bytes())
             } else {
                 for c in text.chars() {
@@ -280,7 +308,7 @@ impl Wire {
                     }
                     has_fields = true;
                     names.clear();
-                    if !hidden && !format.tuples && !format.title.is_empty() {
+                    if !hidden && !format.tuples && !csv && !format.title.is_empty() {
                         writeln!(out, "{}", format.title)?;
                     }
                     if hidden || (format.tuples && !format.expanded) {
@@ -294,12 +322,14 @@ impl Wire {
                             continue;
                         }
                         if !first {
-                            out.write_all(format.separator.as_bytes())?
+                            out.write_all(separator.as_bytes())?
                         }
                         first = false;
                         field_text(&mut out, field.name())?;
                     }
-                    if !format.expanded {
+                    if custom {
+                        pending_record = true;
+                    } else if !format.expanded {
                         writeln!(out)?;
                     }
                 }
@@ -332,6 +362,9 @@ impl Wire {
                     let mut ranges = row.ranges();
                     let mut first = true;
                     while let Some(value) = ranges.next()? {
+                        if first && pending_record {
+                            out.write_all(format.record_separator.as_bytes())?;
+                        }
                         if format.expanded {
                             if !first {
                                 writeln!(out)?;
@@ -339,7 +372,7 @@ impl Wire {
                             field_text(&mut out, names.next().ok_or("missing column name")?)?;
                             write!(out, " | ")?;
                         } else if !first {
-                            out.write_all(format.separator.as_bytes())?
+                            out.write_all(separator.as_bytes())?
                         }
                         first = false;
                         match value {
@@ -349,15 +382,27 @@ impl Wire {
                             }
                         }
                     }
-                    if !first || !format.unaligned {
+                    if custom {
+                        pending_record |= !first;
+                    } else if !first || !format.unaligned {
                         writeln!(out)?;
                     }
                 }
                 Message::CommandComplete(done) => {
                     tag = Some(done.tag()?.to_owned());
                     if !hidden && has_fields && format.unaligned {
-                        if !format.tuples && format.footer {
-                            writeln!(out, "({rows} row{})", if rows == 1 { "" } else { "s" })?
+                        let end = if custom && format.record_separator == "\0" {
+                            "\0"
+                        } else {
+                            "\n"
+                        };
+                        if !csv && !format.tuples && format.footer {
+                            if pending_record {
+                                out.write_all(format.record_separator.as_bytes())?;
+                            }
+                            write!(out, "({rows} row{}){end}", if rows == 1 { "" } else { "s" })?
+                        } else if pending_record {
+                            out.write_all(end.as_bytes())?;
                         }
                     } else if !hidden && !format.quiet {
                         writeln!(out, "{}", done.tag()?)?

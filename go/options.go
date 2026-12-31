@@ -23,7 +23,8 @@ type outputOptions struct {
 	null                          *string
 	customSeparator, noFooter     bool
 	quiet, tuples, unaligned, raw bool
-	separator                     string
+	separator, recordSeparator    string
+	csv                           bool
 	hideLimits, expanded, timing  bool
 }
 
@@ -31,7 +32,7 @@ func (output *outputOptions) connectionArgs(args []string, actions *[]action, va
 	flags := pflag.NewFlagSet("spsql-go", pflag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Usage: spsql-go [-v NAME=VALUE]... [-c SQL | -f FILE]... [-qAt] [-F SEP] [-h HOST] [-p PORT] [-U USER] [-d DBNAME] [DBNAME [USER]]")
+		fmt.Fprintln(os.Stderr, "Usage: spsql-go [-v NAME=VALUE]... [-c SQL | -f FILE]... [-qAt] [--csv] [-F SEP] [-R SEP] [-z0] [-h HOST] [-p PORT] [-U USER] [-d DBNAME] [DBNAME [USER]]")
 	}
 	assignments := flags.StringArrayP("set", "v", nil, "set a user variable")
 	flags.FuncP("command", "c", "execute one SQL statement", func(value string) error {
@@ -48,7 +49,19 @@ func (output *outputOptions) connectionArgs(args []string, actions *[]action, va
 	flags.StringP("dbname", "d", "", "database name or connection string")
 	flags.BoolVarP(&output.quiet, "quiet", "q", false, "suppress status messages")
 	flags.BoolVarP(&output.tuples, "tuples-only", "t", false, "omit column names")
-	flags.BoolVarP(&output.unaligned, "no-align", "A", false, "unaligned output")
+	flags.BoolFuncP("no-align", "A", "unaligned output", func(value string) error {
+		enabled, err := strconv.ParseBool(value)
+		output.unaligned, output.csv = enabled, false
+		return err
+	})
+	flags.BoolFunc("csv", "CSV output", func(value string) error {
+		enabled, err := strconv.ParseBool(value)
+		output.unaligned, output.csv = enabled, enabled
+		return err
+	})
+	flags.StringVarP(&output.recordSeparator, "record-separator", "R", "\n", "record separator")
+	flags.BoolFuncP("record-separator-zero", "0", "NUL between records", func(string) error { output.recordSeparator = "\x00"; return nil })
+	flags.BoolFuncP("field-separator-zero", "z", "NUL between fields", func(string) error { output.separator = "\x00"; return nil })
 	flags.StringVarP(&output.separator, "field-separator", "F", "\t", "column separator")
 	help := flags.Bool("help", false, "show help")
 	if err := flags.Parse(args); err != nil {
@@ -83,7 +96,7 @@ func (output *outputOptions) connectionArgs(args []string, actions *[]action, va
 	if os.Getenv("PGHOSTADDR") != "" {
 		return "", errors.New("PGHOSTADDR is unsupported. Specify PGHOST explicitly")
 	}
-	output.customSeparator = flags.Changed("field-separator")
+	output.customSeparator = flags.Changed("field-separator") || flags.Changed("field-separator-zero")
 	if output.unaligned && !output.customSeparator {
 		output.separator = "|"
 	}

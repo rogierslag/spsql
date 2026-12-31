@@ -74,6 +74,32 @@ In an active transaction, `\gdesc` asks PostgreSQL for the column names and type
 
 All three commands consume the current buffer. An empty buffer is an error and never repeats a previous query. Output goes to the terminal or stdout. Both clients refuse arguments, including formatting options, file names and pipes.
 
+### Bind query parameters
+
+If you have the SQL and the values separately, leave the placeholders in the query and omit the final semicolon. PostgreSQL receives the values separately over the extended query protocol.
+
+```sql
+BEGIN;
+SELECT $1::text, $2::int
+\bind 'O''Brien; example' 42
+\g
+
+SELECT $1::text
+\parse lookup
+\bind_named lookup 'first value'
+\g
+\bind_named lookup 'second value'
+\gx
+\close_prepared lookup
+ROLLBACK;
+```
+
+Use these commands on separate lines in an active transaction. Unlike `psql`, spsql accepts a limited argument syntax. Separate values with whitespace, use single quotes for spaces and double a single quote inside a quoted value. Backslashes are literal. All values are text, including `NULL`. Use `''` for an empty string.
+
+Follow a binding immediately with `\g` or `\gx` to run it once. Use `\r` or `\reset` to discard it. Errors also clear the binding. If PostgreSQL rejects the parameters, roll back before trying again.
+
+`\parse` consumes the current query without running it. Transaction control is refused. Start with an empty buffer for `\bind_named` and `\close_prepared`. Both accept only statements prepared with `\parse` on this connection. Before executing or closing one, spsql checks its name, SQL and origin in `pg_catalog.pg_prepared_statements`. This prevents a SQL `DEALLOCATE` followed by `PREPARE` from substituting a different query. Switching databases forgets all names.
+
 ### Switch databases
 
 Use `\c reporting` or `\connect reporting` at the `LOCKED` prompt with an empty query buffer. Finish or roll back any transaction first. Use `\r` to discard unfinished SQL.

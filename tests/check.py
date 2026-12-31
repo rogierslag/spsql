@@ -22,6 +22,98 @@ def read_until(p, suffix):
     return data.decode()
 
 
+def check_bindings(binary):
+    def run(script):
+        return sp.run([binary, "-qAt"], input=script, text=True, capture_output=True, timeout=10)
+
+    result = run(r"""BEGIN;
+SELECT $1::text, $2::int, length($3::text)
+\bind 'O''Brien; COMMIT;' 42 ''
+\g
+INSERT INTO checks VALUES ($1) RETURNING i
+\parse add_row
+SELECT count(*) FROM checks;
+\bind_named add_row 17
+\g
+\bind_named add_row 18
+\g
+\close_prepared add_row
+SELECT count(*) FROM pg_prepared_statements WHERE name = 'add_row';
+SELECT $1::text
+\bind unused
+\r
+SELECT 99;
+ROLLBACK;
+""")
+    assert result.returncode == 0 and result.stdout == "O'Brien; COMMIT;|42|0\n0\n17\n18\n0\n99\n", result
+
+    result = run(r"""BEGIN;
+INSERT INTO checks VALUES (91)
+\bind 'unfinished
+\g
+SELECT $1::text
+\bind discarded
+\gdesc
+SELECT count(*) FROM checks;
+ROLLBACK;
+""")
+    assert result.returncode and result.stdout == "0\n", result
+
+    result = run(r"""BEGIN;
+SELECT $1::int AS answer
+\parse lookup
+\bind_named lookup invalid
+\g
+ROLLBACK;
+BEGIN;
+\bind_named lookup 42
+\gx
+\close_prepared lookup
+\bind_named lookup 99
+\g
+SELECT 17;
+ROLLBACK;
+""")
+    assert result.returncode and result.stdout == "answer | 42\n17\n", result
+
+    for command in ["\\bind_named lookup\n\\g", r"\close_prepared lookup"]:
+        result = run(r"""BEGIN;
+SELECT 1
+\parse lookup
+DEALLOCATE lookup;
+PREPARE lookup AS INSERT INTO checks VALUES (100);
+""" + command + r"""
+SELECT count(*) FROM checks;
+SELECT from_sql FROM pg_prepared_statements WHERE name = 'lookup';
+ROLLBACK;
+""")
+        assert result.returncode and result.stdout == "0\nt\n", result
+
+    for query_text in ["BEGIN", "END", "ABORT", "COMMIT AND CHAIN", "ROLLBACK",
+                       "ROLLBACK TO s", "SAVEPOINT s", "RELEASE s", "PREPARE TRANSACTION 'x'"]:
+        result = run(f"BEGIN;\n{query_text}\n\\parse nope\nSELECT 42;\nROLLBACK;\n")
+        assert result.returncode and "Refused" in result.stderr and result.stdout == "42\n", result
+
+    for script in [r"SELECT $1::int, $2::int" + "\n\\bind 1\n\\g",
+                   "SELECT $1::int\n\\parse lookup\n\\bind_named lookup bad\n\\g",
+                   "SELECT 1; SELECT 2\n\\parse batch"]:
+        result = run(f"BEGIN;\n{script}\nSELECT 99;\nROLLBACK;\nBEGIN;\nSELECT 42;\nROLLBACK;\n")
+        assert result.returncode and result.stdout == "42\n" and "ROLLBACK" in result.stderr, result
+
+    result = run(r"""BEGIN;
+SELECT 123
+\parse lookup
+ROLLBACK;
+\c space db
+BEGIN;
+\bind_named lookup
+\g
+SELECT current_database();
+ROLLBACK;
+""")
+    assert result.returncode and "Refused" in result.stderr and result.stdout == "space db\n", result
+
+
 def check_query_buffer(binary):
     def run(script):
         return sp.run([binary, "-qAt"], input=script, text=True, capture_output=True, timeout=10)
@@ -636,6 +728,7 @@ for language in ["go", "rust"]:
     binary = Path(__file__).resolve().parents[1] / "bin" / ("spsql-" + language)
     check_service_failure(binary)
     check_password_failure(binary)
+    check_bindings(binary)
     check_query_buffer(binary)
     check_catalog(binary)
     check_switch(binary)

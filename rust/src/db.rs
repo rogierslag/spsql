@@ -1,4 +1,10 @@
-use crate::wire::Wire;
+use crate::wire::{Request, Wire};
+
+// SQL PREPARE can reuse a deallocated name. Verify source and exact text
+// on this connection immediately before Bind or Close.
+const VERIFY: &str = r#"SELECT 1 FROM pg_catalog.pg_prepared_statements
+ WHERE NOT from_sql AND name COLLATE pg_catalog."C" OPERATOR(pg_catalog.=) $1
+ AND statement COLLATE pg_catalog."C" OPERATOR(pg_catalog.=) $2"#;
 use postgres_client::{Config, Host, TxStatus};
 
 pub struct Connection {
@@ -86,14 +92,31 @@ impl Connection {
         eprintln!("{}", self.client.last_error);
     }
     pub fn execute(&mut self, sql: &str, params: &[String]) -> Result<(), String> {
-        self.request(sql, params, false)
+        self.request(sql, params, Request::Execute)
     }
     pub fn describe(&mut self, sql: &str) -> Result<(), String> {
-        self.request(sql, &[], true)
+        self.request(sql, &[], Request::Describe)
     }
-    fn request(&mut self, sql: &str, params: &[String], describe: bool) -> Result<(), String> {
+    pub fn matches_prepared(&mut self, name: &str, sql: &str) -> Result<bool, String> {
+        let tag = self
+            .client
+            .execute(
+                VERIFY,
+                &[name.into(), sql.into()],
+                &self.output,
+                Request::Verify,
+            )
+            .map_err(|e| format!("Session stopped. {e}"))?;
+        Ok(self.state() == "TX" && tag.as_deref() == Some("SELECT 1"))
+    }
+    pub fn request(
+        &mut self,
+        sql: &str,
+        params: &[String],
+        request: Request<'_>,
+    ) -> Result<(), String> {
         let start = std::time::Instant::now();
-        let result = self.client.execute(sql, params, &self.output, describe);
+        let result = self.client.execute(sql, params, &self.output, request);
         if self.output.timing && sql != crate::TRANSACTION_LIMITS {
             println!("Time: {:.3} ms", start.elapsed().as_secs_f64() * 1000.0)
         }
@@ -104,7 +127,7 @@ impl Connection {
                     self.tags.clear();
                     self.omitted = 0;
                 } else if let Some(tag) = tag
-                    && !describe
+                    && matches!(request, Request::Execute | Request::Named(_))
                     && sql != "BEGIN"
                     && sql != crate::TRANSACTION_LIMITS
                 {

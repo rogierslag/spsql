@@ -16,6 +16,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Request<'a> {
+    Execute,
+    Describe,
+    Prepare(&'a str),
+    Named(&'a str),
+    Close(&'a str),
+    Verify,
+}
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 trait Socket: Read + Write {
@@ -162,35 +172,48 @@ impl Wire {
         sql: &str,
         params: &[String],
         format: &crate::options::Output,
-        describe: bool,
+        request: Request<'_>,
     ) -> Result<Option<String>> {
         let mut buf = BytesMut::new();
-        frontend::parse("", sql, [], &mut buf)?;
-        if describe {
-            frontend::describe(b'S', "", &mut buf)?;
-        } else {
-            frontend::bind(
-                "",
-                "",
-                [],
-                params,
-                |value, buf| {
-                    buf.extend_from_slice(value.as_bytes());
-                    Ok(postgres_protocol::IsNull::No)
-                },
-                [],
-                &mut buf,
-            )
-            .map_err(|_| "could not encode Bind")?;
-            frontend::describe(b'P', "", &mut buf)?;
-            frontend::execute("", 0, &mut buf)?;
+        let describe = request == Request::Describe;
+        match request {
+            Request::Prepare(name) => frontend::parse(name, sql, [], &mut buf)?,
+            Request::Close(name) => frontend::close(b'S', name, &mut buf)?,
+            Request::Describe => {
+                frontend::parse("", sql, [], &mut buf)?;
+                frontend::describe(b'S', "", &mut buf)?;
+            }
+            Request::Execute | Request::Verify | Request::Named(_) => {
+                let name = if let Request::Named(name) = request {
+                    name
+                } else {
+                    frontend::parse("", sql, [], &mut buf)?;
+                    ""
+                };
+                frontend::bind(
+                    "",
+                    name,
+                    [],
+                    params,
+                    |value, buf| {
+                        buf.extend_from_slice(value.as_bytes());
+                        Ok(postgres_protocol::IsNull::No)
+                    },
+                    [],
+                    &mut buf,
+                )
+                .map_err(|_| "could not encode Bind")?;
+                frontend::describe(b'P', "", &mut buf)?;
+                frontend::execute("", 0, &mut buf)?;
+            }
         }
         frontend::sync(&mut buf);
         self.socket.write_all(&buf)?;
         self.socket.flush()?;
         let mut out = io::BufWriter::new(io::stdout().lock());
         let mut tag = None;
-        let hidden = format.hide_limits && sql == crate::TRANSACTION_LIMITS;
+        let hidden =
+            request == Request::Verify || format.hide_limits && sql == crate::TRANSACTION_LIMITS;
         let mut rows = 0;
         let mut names = Vec::new();
         let mut values = Vec::new();
@@ -347,10 +370,16 @@ impl Wire {
                                 r#"SELECT name AS "Column", pg_catalog.format_type(oid, modifier) AS "Type" FROM (VALUES {}) AS f(pos,name,oid,modifier) ORDER BY pos"#,
                                 values.join(",")
                             );
-                            return self.execute(&query, &names, format, false);
+                            return self.execute(&query, &names, format, Request::Execute);
                         }
                     }
                     return Ok(tag);
+                }
+                Message::ParseComplete if matches!(request, Request::Prepare(_)) => {
+                    tag = Some(String::new())
+                }
+                Message::CloseComplete if matches!(request, Request::Close(_)) => {
+                    tag = Some(String::new())
                 }
                 Message::ParseComplete
                 | Message::BindComplete

@@ -128,7 +128,7 @@ type transfer struct {
 
 func parseCopy(arg string) (*transfer, error) {
 	m := copySyntax.FindStringSubmatch(arg)
-	if m == nil || !asciiSyntax(arg) {
+	if m == nil || !asciiSyntax(arg) || strings.ContainsRune(arg, '`') {
 		return nil, errors.New("unsupported COPY arguments")
 	}
 	input := strings.EqualFold(m[2], "from")

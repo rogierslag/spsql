@@ -126,7 +126,7 @@ impl Transfer {
     pub fn parse(arg: &str) -> Result<Self> {
         static COPY: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(include_str!("../../go/copy.regex").trim()).unwrap());
-        if !arg.is_ascii() {
+        if !arg.is_ascii() || arg.contains('`') {
             return Err("unsupported COPY arguments".into());
         }
         let m = COPY.captures(arg).ok_or("unsupported COPY arguments")?;

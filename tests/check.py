@@ -29,6 +29,84 @@ def read_until(p, suffix):
     return data.decode()
 
 
+def check_refusals(binary):
+    commands = [
+        (r"\;", "one statement"),
+        (r"\gexec", "Automatic execution"),
+        (r"\watch 1", "Automatic execution"),
+        (r"\! touch launched", "Shell and environment"),
+        (r"\getenv x HOME", "Shell and environment"),
+        (r"\setenv HOME changed", "Shell and environment"),
+        (r"\cd other", "working directory"),
+        (r"\s history", "History stays in memory"),
+        (r"\echo `touch launched`", "Unsupported command"),
+        (r'\dt "`touch launched`"', "Unsupported command"),
+        (r"\o |touch launched", "Refused."),
+        (r"\w |touch launched", "Refused."),
+        (r"\g |touch launched", "Refused."),
+        (r"\copy checks TO PROGRAM 'touch launched'", "Refused."),
+        (r"\copy (SELECT '`touch launched`') TO output", "Refused."),
+    ]
+    for name in ("startpipeline", "sendpipeline", "syncpipeline", "endpipeline",
+                 "flushrequest", "flush", "getresults"):
+        commands.append(("\\" + name, "Pipelines are disabled"))
+
+    def run(script):
+        return sp.run([binary, "-qAt"], cwd=directory, input=script, text=True,
+                      capture_output=True, timeout=8)
+
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        work = Path(directory)
+        (work / "other").mkdir()
+        log = root / "log"
+        pending = "SELECT $$SELECT nextval($q$refusal_probe$q$)$$"
+        for command, reason in commands:
+            start = log.stat().st_size
+            result = run(rf"""BEGIN;
+SET LOCAL log_statement = 'all';
+{pending}
+{command}
+\p
+\r
+SELECT 42;
+SELECT 1/0;
+{command}
+SELECT 99;
+ROLLBACK;
+BEGIN;
+SELECT 43;
+ROLLBACK;
+""")
+            assert result.returncode == 1 and result.stdout == pending + "\n42\n43\n", (command, result)
+            assert result.stderr.count("Refused.") == 3, (command, result)
+            assert reason in result.stderr and "Use ROLLBACK" in result.stderr, (command, result)
+            assert "refusal_probe" not in log.read_bytes()[start:].decode(), command
+
+        result = run(r"""BEGIN;
+SELECT nextval('refusal_probe') \; SELECT 99;
+SELECT nextval('refusal_probe') \gexec
+SELECT nextval('refusal_probe') \watch
+SELECT nextval('refusal_probe'), $1::text
+\bind '`touch launched`'
+\g
+\cd other
+SELECT 44
+\w saved
+\g
+ROLLBACK;
+""")
+        assert result.returncode == 1 and result.stdout == "44\n", result
+        assert "Query buffer is empty" in result.stderr, result
+        assert (work / "saved").read_text() == "SELECT 44\n"
+
+        for invalid in [r"\set x '`touch launched`'", r"\set HISTFILE history",
+                        r"\set AUTOCOMMIT on", r"\set ON_ERROR_ROLLBACK on", "SELECT :x;"]:
+            result = run("BEGIN;\n\\set x 42\n" + invalid + "\nSELECT nextval('refusal_probe');\n")
+            assert result.returncode == 1 and result.stderr and not result.stdout, (invalid, result)
+        assert query("SELECT is_called FROM refusal_probe") == "f"
+        assert set(work.rglob("*")) == {work / "other", work / "saved"}
+
+
 def check_files(binary):
     def run(script, **kwargs):
         return sp.run([binary, "-qAt"], input=script, text=True, capture_output=True,
@@ -1100,6 +1178,7 @@ query("CREATE SEQUENCE safety_probe START 10")
 query("CREATE TABLE safety_row (i int)")
 query("INSERT INTO safety_row VALUES (1)")
 query("CREATE SEQUENCE service_probe")
+query("CREATE SEQUENCE refusal_probe")
 query('CREATE TABLE users (id int, "COMMIT;" text)')
 query("INSERT INTO users VALUES (1, 'still here')")
 query("CREATE TABLE checks (i int)")
@@ -1108,6 +1187,7 @@ clients = [bin_dir / "spsql-go", bin_dir / "spsql-rust"]
 for binary in clients:
     check_service_failure(binary)
     check_password_failure(binary)
+    check_refusals(binary)
     check_files(binary)
     check_scripts(binary)
     check_variables(binary)

@@ -56,6 +56,22 @@ Use the following commands on their own line at the prompt or on stdin. The `-c`
 
 These commands work in every transaction state. Unknown commands and unsupported arguments such as `\x auto` fail without sending SQL.
 
+### Which psql commands does spsql refuse?
+
+The commit code gives you a chance to review database changes. By the time you see it, a shell command could already have overwritten a file. Rolling back won't restore it.
+
+| Refused in both clients | Why and what to use instead |
+| --- | --- |
+| `\;` | spsql checks the transaction state after each statement. A semicolon can also occur in a string, comment or function body. Finish each statement separately with `;` or `\g`. |
+| `\gexec`, `\watch` | A result cell could supply the next statement, and even a SELECT can have side effects. Review the result and enter the next query yourself. An empty buffer never repeats the previous query. |
+| `\!`, backticks in command arguments, pipes to programs and COPY with `PROGRAM` | These can run local or server programs. Use `\o` or `\copy` with a local file and run any processing separately. |
+| `\getenv`, `\setenv`, `\cd` | Environment variables can expose credentials or affect later connections. A directory change can redirect a later import or export. Configure the environment before starting spsql and use explicit paths. |
+| `\startpipeline`, `\sendpipeline`, `\syncpipeline`, `\endpipeline`, `\flushrequest`, `\flush`, `\getresults` | A later request could already be on its way when the first one fails. Use separate statements in a script. Both clients wait for PostgreSQL to report the transaction state before sending the next one. |
+| Raw `:name` in SQL and settings such as `AUTOCOMMIT` and `ON_ERROR_ROLLBACK` | Use `:'name'` for a value or `:"name"` for an identifier. Variables cannot change the transaction checks or skip commit confirmation. |
+| `\s` and `HISTFILE` | Earlier queries can contain sensitive values. History stays in memory. Review the current buffer with `\p` and save just that query with `\w file`. |
+
+If you enter `\watch` on a separate line with a query pending, use `\p` to inspect it or `\r` to clear it. If you append `\watch` to the SQL itself, spsql discards the buffer. Neither form sends the query.
+
 ### Reuse a value in several queries
 
 Look up the customer once and use the ID in the next query.

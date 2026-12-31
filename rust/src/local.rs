@@ -1,6 +1,21 @@
 use crate::options::Output;
 use std::io::{self, IsTerminal};
 
+pub fn refusal(line: &str) -> &'static str {
+    match line.split_whitespace().next().unwrap() {
+        r"\;" => r"Send one statement at a time.",
+        r"\gexec" | r"\watch" => r"Automatic execution is disabled. Use \g with a new query.",
+        r"\!" | r"\getenv" | r"\setenv" => r"Shell and environment commands are disabled.",
+        r"\cd" => r"The working directory is fixed. Use an explicit path.",
+        r"\startpipeline" | r"\sendpipeline" | r"\syncpipeline" | r"\endpipeline"
+        | r"\flushrequest" | r"\flush" | r"\getresults" => {
+            r"Pipelines are disabled. Wait for each statement to finish."
+        }
+        r"\s" => r"History stays in memory. Use \w to save the current query.",
+        _ => r"Unsupported command or arguments. Use \? for help.",
+    }
+}
+
 fn toggle(setting: &mut bool, value: &str) -> bool {
     *setting = match value {
         "" => !*setting,

@@ -146,9 +146,17 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  security:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    uses: ./.github/workflows/security.yml
+
+  sessions:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    uses: ./.github/workflows/sessions.yml
+
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
-    needs: test
+    needs: [test, security, sessions]
     runs-on: ubuntu-26.04
     permissions:
       contents: write

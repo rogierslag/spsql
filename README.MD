@@ -233,7 +233,7 @@ Ending a pipe with an open transaction returns status 1, even if every query suc
 
 ## Security checks
 
-Pull requests run dependency review, `govulncheck`, `cargo audit` and Gitleaks with redacted output. The last three also run daily and on pushes to `main`. Dependabot checks Go, Rust and GitHub Actions for updates weekly. GitHub also runs CodeQL, secret scanning and push protection.
+Pull requests run dependency review, `govulncheck`, `cargo audit` and Gitleaks with redacted output. The last three also run on pushes to `main` and release tags. You can run them manually from Security checks. Dependabot checks Go, Rust and GitHub Actions for updates weekly. GitHub also runs CodeQL, secret scanning and push protection.
 
 ## Download a build
 
@@ -251,7 +251,7 @@ For unreleased builds, download the artifact for your platform from a successful
 
 ## Publish a release
 
-Push a tag in the form `vMAJOR.MINOR.PATCH`, for example `v0.1.0`. The tag sets the release version for both clients. Leave the Rust package version at `0.0.1`. Once all three platforms pass CI, GitHub Actions publishes the six tested archives and a single `SHA256SUMS` file on GitHub Releases.
+Push a tag in the form `vMAJOR.MINOR.PATCH`, for example `v0.1.0`. The tag sets the release version for both clients. Leave the Rust package version at `0.0.1`. Once all three platforms, the security audits and the extended transaction tests pass, GitHub Actions publishes the six tested archives and a single `SHA256SUMS` file on GitHub Releases.
 
 ## Build and test
 
@@ -273,7 +273,7 @@ The SQL comparison with `psql` adds 128 generated cases per run. CI uses the Git
 | --- | --- |
 | `make test` | Both clients on the local PostgreSQL version, including 32 generated sessions per client. |
 | Pull request, push to main or release tag | Formatting, linting, unit tests, runtime dependency checks and the full integration suite on each supported PostgreSQL major for Linux amd64, Linux arm64 and macOS arm64. Each combination replays the same 32 sessions per client. |
-| Daily at 03:37 UTC or manual dispatch of Extended transaction tests | Full integration suite on Linux amd64 using Ubuntu's PostgreSQL package, with 2,048 sessions per client. |
+| Release tag or manual dispatch of Extended transaction tests | Full integration suite on Linux amd64 using Ubuntu's PostgreSQL package, with 2,048 sessions per client. |
 
 The extended run uses the GitHub Actions run ID as its first seed. A failure prints the action trace and the command to replay that session. For example, run `SPSQL_FUZZ_SEED=42731 SPSQL_SESSIONS=1 make test` with the same Python version. The count controls only the generated sessions. The SQL comparison still runs its 128 cases.
 

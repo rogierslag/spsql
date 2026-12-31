@@ -5,11 +5,15 @@ import select
 import subprocess as sp
 from pathlib import Path
 
-assert os.environ["PGHOST"].startswith("/") and os.environ["PGDATABASE"] == "spsql_test"
+root = Path(os.environ["PGHOST"])
+if (not __debug__ or not root.is_absolute() or not (root / "data/postmaster.pid").is_file()
+        or os.environ["PGDATABASE"] != "spsql_test"):
+    raise RuntimeError("Run tests/test.sh with Python assertions enabled")
 
 
 def query(sql):
-    return sp.check_output(["psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c", sql], text=True).strip()
+    return sp.check_output(["psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-c", sql],
+                           text=True, timeout=10).strip()
 
 
 def read_until(p, suffix):
@@ -646,6 +650,110 @@ def check_commands(binary):
     query("TRUNCATE checks")
 
 
+def check_transaction_safety(binary):
+    # The row detects an accidental commit. nextval also exposes statements that
+    # ran but were subsequently rolled back, even on disconnect.
+    def check(script, rows="", error="Refused", *, args=()):
+        result = sp.run([binary, "-qAt", *args], input=script, text=True,
+                        capture_output=True, timeout=8)
+        witness = query("SELECT i, is_called FROM safety_row CROSS JOIN safety_probe")
+        assert witness == "1|f", (script, args, witness, result)
+        assert result.returncode == int(bool(error)), (script, args, result)
+        assert result.stdout == rows, (script, args, result)
+        assert (error in result.stderr if error else not result.stderr), (script, args, result)
+        assert ("to commit:" in result.stderr) == (error == "Commit cancelled"), result
+
+    write = "UPDATE safety_row SET i = nextval('safety_probe');"
+    change = "UPDATE safety_row SET i = 2;"
+    observe = "SELECT i FROM safety_row;"
+
+    # Check that the witness itself works with both clients.
+    control = sp.run([binary, "-qAt"], input=f"BEGIN;\n{write}\n{observe}\nROLLBACK;\n",
+                     text=True, capture_output=True, timeout=8)
+    assert (control.returncode, control.stdout, control.stderr) == (0, "10\n", ""), control
+    assert query("SELECT i, is_called FROM safety_row CROSS JOIN safety_probe") == "1|t"
+    query("ALTER SEQUENCE safety_probe RESTART WITH 10")
+
+    for terminator in [";", r" \g", r" \gx"]:
+        check(write[:-1] + terminator + "\n")
+        # A local rejection must leave the pending change visible until rollback.
+        for command in ["END", "END WORK", "END TRANSACTION AND CHAIN", "ABORT",
+                        "COMMIT WORK", "COMMIT AND NO CHAIN", "COMMIT /* x */ AND CHAIN",
+                        "ROLLBACK AND CHAIN", "START TRANSACTION", "PREPARE TRANSACTION 'test'"]:
+            check(f"BEGIN;\n{change}\n{command}{terminator}\n{observe}\nROLLBACK;\n", "2\n")
+        for command in ["COMMIT", "ROLLBACK TO s", "BEGIN", write[:-1]]:
+            check(f"BEGIN;\n{change}\nSAVEPOINT s;\nSELECT 1/0;\n{command}{terminator}\n"
+                  f"ROLLBACK;\nBEGIN;\n{observe}\nROLLBACK;\n", "1\n", "Refused. Use ROLLBACK")
+        for answer in ["wrong", "", write]:
+            check(f"BEGIN;\n{change}\nCOMMIT{terminator}\n{answer}\n{observe}\nROLLBACK;\n",
+                  "2\n", "Commit cancelled")
+
+    # A rejected batch must not execute even its first statement.
+    for batch in [f"{write} COMMIT;", f"{write} END;", f"{write} SELECT 1;"]:
+        check(f"BEGIN;\n{batch}\nROLLBACK;\n", error="multiple commands")
+        check("", error="multiple commands", args=["-c", "BEGIN", "-c", batch, "-c", "ROLLBACK"])
+
+    for ending in ["", "\\q\n", "\\quit\n", "SELECT 'unfinished", "/* open", "SELECT $body$"]:
+        check(f"BEGIN;\n{change}\n{ending}", error="uncommitted transaction")
+    for pending in [write[:-1] + "\n\\bind", write[:-1] + "\n\\parse w\n\\bind_named w"]:
+        for reset in [r"\r", r"\reset"]:
+            check(f"BEGIN;\n{pending}\n{reset}\n{observe}\nROLLBACK;\n", "1\n", "")
+        for switch in [r"\c space db", r"\connect missing_database"]:
+            check(f"BEGIN;\n{pending}\n{switch}\n{write}\nROLLBACK;\n", error="Switching requires")
+
+    # A switch-looking line inside SQL is data, including during a multiline paste.
+    check("BEGIN;\nSELECT length($body$\n\\connect space db\n$body$);\n"
+          "/*\n\\c missing_database\n*/ SELECT current_database();\nROLLBACK;\n",
+          "19\nspsql_test\n", "")
+    print(binary.name, "passed transaction safety checks")
+
+
+def check_open_issues(clients):
+    # Keep running the reproducers in CI. Only the exact known outcomes are
+    # tolerated. Run SPSQL_STRICT=1 make test to require all four fixes.
+    known = []
+
+    def expect(issue, client, actual, expected, existing):
+        if actual == expected:
+            return
+        assert actual == existing, (issue, client, actual, expected)
+        known.append(f"#{issue} {client}")
+
+    escaped = []
+    for binary in clients:
+        def run(script, flags="-qAt"):
+            return sp.run([binary, flags], input=script, text=True, capture_output=True, timeout=8)
+
+        for alias in [r"\c", r"\connect"]:
+            for issue, prefix in [(38, "/* report */ "), (39, "BEGIN;\nCOMMIT;\n")]:
+                query("ALTER SEQUENCE safety_probe RESTART WITH 10")
+                result = run(f"{prefix}{alias} space db\nBEGIN;\nSELECT current_database();\n"
+                             "UPDATE safety_row SET i = nextval('safety_probe');\nROLLBACK;\n")
+                assert result.returncode == 1 and result.stderr, result
+                assert query("SELECT i FROM safety_row") == "1", result
+                actual = result.stdout, query("SELECT is_called FROM safety_probe")
+                expect(issue, f"{binary.name} {alias}", actual, ("", "f"), ("spsql_test\n", "t"))
+
+        result = run("BEGIN;\nSET TRANSACTION ISOLATION LEVEL SERIALIZABLE;\n"
+                     "SHOW transaction_isolation;\nROLLBACK;\n")
+        if result.returncode:
+            assert "must be called before any query" in result.stderr, result
+        expect(40, binary.name, (result.returncode, result.stdout), (0, "serializable\n"), (1, ""))
+
+        result = run("BEGIN;\nSELECT chr(27), chr(8), chr(7), chr(127);\nROLLBACK;\n", "-qt")
+        assert result.returncode == 0 and not result.stderr, result
+        assert not any(c in result.stdout for c in "\x1b\b\a\x7f"), result
+        assert result.stdout.count("\t") == 3, result
+        escaped.append(result.stdout)
+    go_escapes = "\\x1b\t\\b\t\\a\t\\x7f\n"
+    rust_escapes = "\\u{1b}\t\\u{8}\t\\u{7}\t\\u{7f}\n"
+    expect(41, "aligned output", escaped, [escaped[0]] * 2, [go_escapes, rust_escapes])
+    if known:
+        print("Reproduced open bugs:", ", ".join(known))
+        if os.getenv("SPSQL_STRICT") == "1":
+            raise AssertionError("Open bugs reproduced: " + ", ".join(known))
+
+
 def check_exit_status(binary):
     for sql, status in [
         ("BEGIN;\nSELECT 1;\nROLLBACK;", 0),
@@ -720,12 +828,16 @@ def check_service_failure(binary):
         assert query("SELECT is_called FROM service_probe") == "f"
 
 
+query("CREATE SEQUENCE safety_probe START 10")
+query("CREATE TABLE safety_row (i int)")
+query("INSERT INTO safety_row VALUES (1)")
 query("CREATE SEQUENCE service_probe")
 query('CREATE TABLE users (id int, "COMMIT;" text)')
 query("INSERT INTO users VALUES (1, 'still here')")
 query("CREATE TABLE checks (i int)")
-for language in ["go", "rust"]:
-    binary = Path(__file__).resolve().parents[1] / "bin" / ("spsql-" + language)
+bin_dir = Path(__file__).resolve().parents[1] / "bin"
+clients = [bin_dir / "spsql-go", bin_dir / "spsql-rust"]
+for binary in clients:
     check_service_failure(binary)
     check_password_failure(binary)
     check_bindings(binary)
@@ -736,4 +848,6 @@ for language in ["go", "rust"]:
     check(binary)
     check_commands(binary)
     check_exit_status(binary)
+    check_transaction_safety(binary)
     check_streaming(binary)
+check_open_issues(clients)

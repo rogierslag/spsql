@@ -1,0 +1,34 @@
+name: Extended transaction tests
+
+on:
+  schedule:
+    - cron: '37 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sessions:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    env:
+      SPSQL_FUZZ_SEED: ${{ github.run_id }}
+      SPSQL_SESSIONS: '2048'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: stable
+          cache-dependency-path: go/go.sum
+      - name: Set up PostgreSQL and Rust
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql
+          echo "$(pg_config --bindir)" >> "$GITHUB_PATH"
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Run both clients against a disposable cluster
+        run: make test

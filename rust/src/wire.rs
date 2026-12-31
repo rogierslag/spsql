@@ -174,6 +174,16 @@ impl Wire {
         format: &crate::options::Output,
         request: Request<'_>,
     ) -> Result<Option<String>> {
+        self.exchange(sql, params, format, request, None)
+    }
+    pub fn exchange(
+        &mut self,
+        sql: &str,
+        params: &[String],
+        format: &crate::options::Output,
+        request: Request<'_>,
+        mut copy: Option<&mut crate::files::Transfer>,
+    ) -> Result<Option<String>> {
         let mut buf = BytesMut::new();
         let describe = request == Request::Describe;
         match request {
@@ -207,19 +217,27 @@ impl Wire {
                 frontend::execute("", 0, &mut buf)?;
             }
         }
-        frontend::sync(&mut buf);
+        // COPY FROM needs Sync after CopyDone or CopyFail. If Parse or
+        // Bind fails we must still send Sync to recover the connection.
+        let mut sync_pending = copy.as_ref().is_some_and(|t| t.input);
+        if sync_pending {
+            frontend::flush(&mut buf)
+        } else {
+            frontend::sync(&mut buf)
+        }
         self.socket.write_all(&buf)?;
         self.socket.flush()?;
-        let mut out = io::BufWriter::new(io::stdout().lock());
+        let mut out = io::BufWriter::new(format.writer());
         let mut tag = None;
-        let hidden =
-            request == Request::Verify || format.hide_limits && sql == crate::TRANSACTION_LIMITS;
+        let hidden = copy.is_some()
+            || request == Request::Verify
+            || format.hide_limits && sql == crate::TRANSACTION_LIMITS;
         let mut rows = 0;
         let mut names = Vec::new();
         let mut values = Vec::new();
         let mut has_fields = false;
         let field_text = |out: &mut dyn Write, text: &str| -> io::Result<()> {
-            if format.raw {
+            if format.raw || (format.file.is_some() && format.unaligned) {
                 out.write_all(text.as_bytes())
             } else {
                 for c in text.chars() {
@@ -319,7 +337,23 @@ impl Wire {
                         writeln!(out, "{}", done.tag()?)?
                     }
                 }
+                Message::CopyInResponse(_) if sync_pending => {
+                    copy.as_mut().unwrap().send(&mut self.socket)?;
+                    sync_pending = false;
+                }
+                Message::CopyOutResponse(_) | Message::CopyDone
+                    if copy.as_ref().is_some_and(|t| !t.input) => {}
+                Message::CopyData(data) if copy.as_ref().is_some_and(|t| !t.input) => {
+                    copy.as_mut().unwrap().receive(data.data())
+                }
                 Message::ErrorResponse(error) => {
+                    if sync_pending {
+                        buf.clear();
+                        frontend::sync(&mut buf);
+                        self.socket.write_all(&buf)?;
+                        self.socket.flush()?;
+                        sync_pending = false;
+                    }
                     tag = None;
                     self.last_error.clear();
                     let mut fields = error.fields();
@@ -358,6 +392,11 @@ impl Wire {
                         _ => return Err("unknown transaction state".into()),
                     };
                     out.flush()?;
+                    if copy.is_some()
+                        && (sync_pending || tag.is_some() && self.status != TxStatus::InTx)
+                    {
+                        return Err("unexpected COPY completion".into());
+                    }
                     if describe && tag.is_some() {
                         if !matches!(self.status, TxStatus::InTx) {
                             return Err("unexpected transaction state after Describe".into());

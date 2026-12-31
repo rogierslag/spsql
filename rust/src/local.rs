@@ -52,6 +52,10 @@ impl Output {
                 };
                 if command == "\\warn" {
                     eprint!("{message}")
+                } else if command == r"\qecho" {
+                    if self.writer().write_all(message.as_bytes()).is_err() {
+                        return false;
+                    }
                 } else {
                     print!("{message}")
                 }

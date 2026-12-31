@@ -44,7 +44,7 @@ Use the following commands on their own line at the prompt or on stdin. The `-c`
 | `\?` | Show supported commands. |
 | `\h`, `\help` | Show a local syntax summary for accepted SQL statements. Use a prefix such as `\h create table` or `*` for all topics. The summary is independent of the server version. |
 | `\copyright` | Show the PostgreSQL license. |
-| `\echo`, `\qecho`, `\warn` | Print literal text to stdout (stderr for `\warn`). Use `-n` to omit the newline. No variable or shell expansion. |
+| `\echo`, `\qecho`, `\warn` | Print literal text to stdout, the current result destination or stderr, respectively. Use `-n` to omit the newline. No variable or shell expansion. |
 | `\a`, `\t [on\|off]`, `\f text`, `\C text` | Toggle unaligned output, toggle tuples only, set the field separator or set a title. Use `\C` to clear it. |
 | `\pset` | List settings. Set `format` (aligned or unaligned), `fieldsep`, `title`, `null`, `tuples_only`, `expanded` or `footer`. Boolean settings accept on/off or toggle. Aligned uses the usual streaming tab format. Footer controls unaligned row counts. Other formats and options are refused. |
 | `\conninfo` | Print the environment, user, endpoint and database from the prompt. |
@@ -72,7 +72,37 @@ ROLLBACK;
 
 In an active transaction, `\gdesc` asks PostgreSQL for the column names and types without executing the statement. In this example it shows the type of `id` and inserts no rows. A server error still requires `ROLLBACK`. Both clients refuse to describe `BEGIN`, `COMMIT` and a full `ROLLBACK`.
 
-All three commands consume the current buffer. An empty buffer is an error and never repeats a previous query. Output goes to the terminal or stdout. Both clients refuse arguments, including formatting options, file names and pipes.
+All three commands consume the current buffer. An empty buffer is an error and never repeats a previous query. Output goes to stdout unless redirected with `\o`. Both clients refuse arguments, including formatting options, file names and pipes.
+
+### Save SQL, results or rows
+
+You can save the SQL you are working on, the result as you see it or the rows as CSV. In this example, `query.sql` contains the two lines of SQL. Running `\g` writes the formatted result to `result.txt`. PostgreSQL handles CSV quoting, including the newline in the second column.
+
+```sql
+BEGIN;
+CREATE TEMP TABLE notes (id int, note text);
+INSERT INTO notes VALUES (1, 'first' || chr(10) || 'second');
+SELECT id, note
+FROM notes
+\w query.sql
+\o result.txt
+\g
+\o
+\copy notes TO 'notes.csv' WITH (FORMAT CSV, HEADER)
+\copy (SELECT id FROM notes ORDER BY id) TO STDOUT CSV
+TRUNCATE notes;
+\copy notes (id, note) FROM 'notes.csv' CSV HEADER
+ROLLBACK;
+```
+
+- `\w file` or `\write file` saves the current SQL buffer. It leaves the query in place and refuses an empty buffer.
+- `\o file` or `\out file` redirects subsequent results, including headers, footers, command tags and `\qecho`. Use either command without a filename to restore stdout. Errors, warnings, the commit review and the confirmation code go to stderr.
+- `\copy` requires an active transaction. Export a table or a parenthesized query with `TO file` or `TO STDOUT`. Import into a table with `FROM file`. Transfers stream independently of `\o` and display settings. `TO STDOUT` writes the raw data, including any terminal control characters.
+- Use a simple unquoted table name, optionally preceded by a schema and followed by a column list. Queries start with `SELECT`, `WITH`, `TABLE` or `VALUES`. Keep the command on one ASCII line. The query cannot contain comments, semicolons, backslashes or dollar signs. The default is PostgreSQL text format. For CSV, append `CSV`, `CSV HEADER`, `WITH (FORMAT CSV)` or `WITH (FORMAT CSV, HEADER)`.
+
+Unlike `psql`, both clients require a new file for every output and an existing regular file for imports. Use a local path with ASCII letters, digits, dots, slashes, underscores, plus signs or hyphens. Single-quote paths containing spaces. Pipes, shell expansion, `PROGRAM`, server files and inline input are disabled.
+
+Rolling back undoes the import. All local files remain, including partial exports. If you interrupt a transfer or a file operation fails during COPY, the client aborts the import or drains the remaining export before reading the server's transaction state. This can take until the query finishes. An incomplete export is reported on stderr. If PostgreSQL reports a transaction error, use `ROLLBACK;`. If the state is unknown, the client disconnects.
 
 ### Bind query parameters
 
@@ -227,7 +257,7 @@ Ending a pipe with an open transaction returns status 1, even if every query suc
 
 ## Limits
 
-- `COPY`, psql scripts, shell escapes, two-phase commits and transaction aliases such as `END` remain disabled.
+- SQL `COPY`, psql scripts, shell escapes, two-phase commits and transaction aliases such as `END` remain disabled.
 - The transaction guard does not validate `WHERE` clauses or replace database privileges. Sequence increments and external effects from functions can survive rollback.
 - The supported options cover common invocations. See [issue #2](https://github.com/rogierslag/spsql/issues/2) for remaining compatibility work, including `-f`, variable substitution and psql metacommands.
 

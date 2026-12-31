@@ -38,14 +38,19 @@ func (o *outputOptions) local(command, arg string) bool {
 		return found
 	case "\\echo", "\\qecho", "\\warn":
 		out := os.Stdout
+		if command == "\\qecho" {
+			out = o.writer()
+		}
 		if command == "\\warn" {
 			out = os.Stderr
 		}
 		if arg == "-n" || strings.HasPrefix(arg, "-n ") {
-			fmt.Fprint(out, strings.TrimPrefix(strings.TrimPrefix(arg, "-n"), " "))
+			arg = strings.TrimPrefix(strings.TrimPrefix(arg, "-n"), " ")
 		} else {
-			fmt.Fprintln(out, arg)
+			arg += "\n"
 		}
+		_, err := out.WriteString(arg)
+		return err == nil
 	case "\\a":
 		if arg != "" {
 			return false

@@ -1,5 +1,6 @@
 mod bind;
 mod catalog;
+mod files;
 mod local;
 mod options;
 mod pgpass;
@@ -32,11 +33,7 @@ fn read(editor: &mut DefaultEditor, prompt: &str) -> Result<Option<String>, Read
             Err(e) => Err(e),
         };
     }
-    if prompt.starts_with("Type ") {
-        eprint!("{prompt}")
-    } else {
-        print!("{prompt}")
-    }
+    print!("{prompt}");
     io::stdout().flush()?;
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
@@ -137,6 +134,35 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             )?;
             continue;
         }
+        if meta {
+            let cmd = command.split_whitespace().next().unwrap();
+            let arg = command[cmd.len()..].trim();
+            match cmd {
+                r"\o" | r"\out" | r"\w" | r"\write" => {
+                    if let Err(e) = db.output.file_command(cmd, arg, &pending) {
+                        db.failed = true;
+                        eprintln!("Refused. {e}")
+                    }
+                    continue;
+                }
+                r"\copy" => {
+                    if state != "TX" {
+                        db.failed = true;
+                        eprintln!("Refused. COPY requires an active transaction.");
+                        continue;
+                    }
+                    match files::Transfer::parse(arg) {
+                        Ok(mut transfer) => db.copy(&mut transfer)?,
+                        Err(e) => {
+                            db.failed = true;
+                            eprintln!("Refused. {e}")
+                        }
+                    }
+                    continue;
+                }
+                _ => (),
+            }
+        }
         let catalog = if meta { catalog::query(command) } else { None };
         if meta && catalog.is_none() && !matches!(command, "\\g" | "\\gx" | "\\gdesc") {
             if let Some(target) = connect_command(command) {
@@ -191,6 +217,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 "\\?" => println!(
                     r"\?  Show commands
+\copy table TO STDOUT  Export rows in a transaction
+\copy table TO file | FROM file  Transfer local files, optionally with CSV HEADER
+\o or \out [file]  Redirect query results or restore stdout
+\w or \write file  Save unfinished SQL
 \g  Execute the query buffer
 \gx  Execute the query buffer with expanded output once
 \bind [value ...]  Bind text values to the current query, then use \g or \gx
@@ -323,7 +353,8 @@ Append S for system objects, + for details, x for one expanded result
                 let mut bytes = [0u8; 4];
                 File::open("/dev/urandom")?.read_exact(&mut bytes)?;
                 let code = format!("{:08x}", u32::from_be_bytes(bytes));
-                let answer = match read(&mut editor, &format!("Type {} to commit: ", code)) {
+                write!(io::stderr(), "Type {code} to commit: ")?;
+                let answer = match read(&mut editor, "") {
                     Err(ReadlineError::Interrupted) => None,
                     other => other?,
                 };

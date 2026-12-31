@@ -36,6 +36,11 @@ func main() {
 
 func run() error {
 	var output outputOptions
+	defer func() {
+		if output.file != nil {
+			output.file.Close()
+		}
+	}()
 	var commands []string
 	dsn, err := output.connectionArgs(os.Args[1:], &commands)
 	if errors.Is(err, pflag.ErrHelp) {
@@ -88,8 +93,6 @@ func run() error {
 		read = func(prompt string) (string, error) {
 			if !output.quiet && !commandMode {
 				fmt.Print(prompt)
-			} else if strings.HasPrefix(prompt, "Type ") {
-				fmt.Fprint(os.Stderr, prompt)
 			}
 			line, e := reader.ReadString('\n')
 			if e == io.EOF && line != "" {
@@ -144,6 +147,13 @@ func run() error {
 		}
 		return nil
 	}
+	record := func(tag string) {
+		if len(tags) == 20 {
+			tags = tags[1:]
+			omitted++
+		}
+		tags = append(tags, safe(tag))
+	}
 	exec := func(name, sql string, params [][]byte, output outputOptions, describe bool) error {
 		var tag string
 		start := time.Now()
@@ -159,11 +169,7 @@ func run() error {
 		if db.TxStatus() == 'I' {
 			tags, omitted = nil, 0
 		} else if !describe && err == nil && sql != "BEGIN" && sql != transactionLimits {
-			if len(tags) == 20 {
-				tags = tags[1:]
-				omitted++
-			}
-			tags = append(tags, safe(tag))
+			record(tag)
 		}
 		return handleError(err)
 	}
@@ -249,10 +255,41 @@ func run() error {
 		}
 		if meta {
 			cmd := strings.Fields(s)[0]
+			arg := strings.TrimSpace(s[len(cmd):])
 			switch cmd {
+			case "\\o", "\\out", "\\w", "\\write":
+				if err := output.fileCommand(cmd, arg, pending.String()); err != nil {
+					failed = true
+					fmt.Fprintln(os.Stderr, "Refused.", err)
+				}
+				continue
+			case "\\copy":
+				if state != "TX" {
+					failed = true
+					fmt.Fprintln(os.Stderr, "Refused. COPY requires an active transaction.")
+					continue
+				}
+				t, err := parseCopy(arg)
+				if err != nil {
+					failed = true
+					fmt.Fprintln(os.Stderr, "Refused.", err)
+					continue
+				}
+				tag, local, err := t.run(db)
+				if local != nil {
+					failed = true
+					fmt.Fprintln(os.Stderr, local)
+				}
+				if err := handleError(err); err != nil {
+					return err
+				}
+				if tag != "" {
+					record(tag)
+				}
+				continue
 			case "\\bind", "\\parse", "\\bind_named", "\\close_prepared":
 				var err error
-				bound, err = prepared.command(db, cmd, strings.TrimSpace(s[len(cmd):]), pending.String(), scan)
+				bound, err = prepared.command(db, cmd, arg, pending.String(), scan)
 				pending.Reset()
 				scan = scanner{}
 				if errors.Is(err, errBinding) {
@@ -320,6 +357,10 @@ func run() error {
 				}
 			case "\\?":
 				fmt.Println(`\?  Show commands
+\copy table TO STDOUT  Export rows in a transaction
+\copy table TO file | FROM file  Transfer local files, optionally with CSV HEADER
+\o or \out [file]  Redirect query results or restore stdout
+\w or \write file  Save unfinished SQL
 \g  Execute the query buffer
 \gx  Execute the query buffer with expanded output once
 \bind [value ...]  Bind text values to the current query, then use \g or \gx
@@ -456,7 +497,10 @@ Append S for system objects, + for details, x for one expanded result
 				return err
 			}
 			code := fmt.Sprintf("%x", token)
-			answer, e := read("Type " + code + " to commit: ")
+			if _, err := fmt.Fprintf(os.Stderr, "Type %s to commit: ", code); err != nil {
+				return err
+			}
+			answer, e := read("")
 			if e != nil || strings.TrimSpace(answer) != code {
 				failed = true
 				fmt.Fprintln(os.Stderr, "Commit cancelled.")
@@ -495,12 +539,12 @@ func execute(db *pgconn.PgConn, name, sql string, params [][]byte, output output
 		result = db.ExecParams(context.Background(), sql, params, nil, nil, nil)
 	}
 	hidden := sql == transactionLimits && output.hideLimits
-	out := bufio.NewWriter(os.Stdout)
+	out := bufio.NewWriter(output.writer())
 	field := func(i int, text string) {
 		if i > 0 {
 			out.WriteString(output.separator)
 		}
-		if !output.raw {
+		if !output.raw && !(output.file != nil && output.unaligned) {
 			text = safe(text)
 		}
 		out.WriteString(text)
@@ -548,28 +592,25 @@ func execute(db *pgconn.PgConn, name, sql string, params [][]byte, output output
 	}
 	tag, err := result.Close()
 	*commandTag = tag.String()
-	if flushErr := out.Flush(); flushErr != nil {
-		return flushErr
-	}
 	if err != nil {
-		return err
+		return errors.Join(err, out.Flush())
 	}
 	// A SELECT can return rows without columns.
 	if !hidden && output.unaligned && (len(fields) > 0 || tag.Select()) {
 		if !output.tuples && !output.noFooter {
 			if len(fields) == 0 {
-				fmt.Println()
+				fmt.Fprintln(out)
 			}
 			suffix := "s"
 			if rows == 1 {
 				suffix = ""
 			}
-			fmt.Printf("(%d row%s)\n", rows, suffix)
+			fmt.Fprintf(out, "(%d row%s)\n", rows, suffix)
 		}
 	} else if !hidden && !output.quiet {
-		fmt.Println(tag.String())
+		fmt.Fprintln(out, tag.String())
 	}
-	return nil
+	return out.Flush()
 }
 
 func describeQuery(db *pgconn.PgConn, sql string, output outputOptions) error {
@@ -581,8 +622,8 @@ func describeQuery(db *pgconn.PgConn, sql string, output outputOptions) error {
 		return errors.New("unexpected transaction state after Describe")
 	}
 	if len(desc.Fields) == 0 {
-		fmt.Println("The command has no result columns.")
-		return nil
+		_, err := fmt.Fprintln(output.writer(), "The command has no result columns.")
+		return err
 	}
 	// Only numeric metadata goes into SQL. Column names are user input.
 	values := make([]string, len(desc.Fields))

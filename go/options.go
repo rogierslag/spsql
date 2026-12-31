@@ -12,6 +12,7 @@ import (
 )
 
 type outputOptions struct {
+	file                          *os.File
 	title                         string
 	null                          *string
 	customSeparator, noFooter     bool

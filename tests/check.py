@@ -1,8 +1,11 @@
 """Run against the isolated database created by test.sh."""
 import os
 import re
+import resource
 import select
+import signal
 import subprocess as sp
+import tempfile
 from pathlib import Path
 
 assert os.environ["PGHOST"].startswith("/") and os.environ["PGDATABASE"] == "spsql_test"
@@ -20,6 +23,126 @@ def read_until(p, suffix):
         assert chunk, data
         data += chunk
     return data.decode()
+
+
+def check_files(binary):
+    def run(script, **kwargs):
+        return sp.run([binary, "-qAt"], input=script, text=True, capture_output=True,
+                      timeout=10, cwd=directory, **kwargs)
+
+    with tempfile.TemporaryDirectory(dir=os.environ["PGHOST"]) as directory:
+        root = Path(directory)
+        result = run(r"""BEGIN;
+CREATE TEMP TABLE notes (id int, note text);
+INSERT INTO notes VALUES (1, 'a' || chr(10) || 'b, "c"');
+\copy notes TO 'two lines.csv' WITH (FORMAT CSV, HEADER true)
+TRUNCATE notes;
+\copy notes (id, note) FROM 'two lines.csv' CSV HEADER
+\copy (SELECT id, note FROM notes ORDER BY id) TO STDOUT CSV HEADER
+ROLLBACK;
+""")
+        expected = 'id,note\n1,"a\nb, ""c"""\n'
+        assert result.returncode == 0 and result.stdout == expected, result
+        assert (root / "two lines.csv").read_text() == expected
+        assert (root / "two lines.csv").stat().st_mode & 0o077 == 0
+
+        (root / "rows").write_text("17\n18\n")
+        result = run(r"""BEGIN;
+\copy public.checks FROM rows
+SELECT count(*) FROM checks;
+ROLLBACK;
+""")
+        assert result.returncode == 0 and result.stdout == "2\n", result
+        assert query("SELECT count(*) FROM checks") == "0"
+
+        (root / "bad").write_text("17\n" * 30000 + "invalid\n18\n")
+        for cmd in [r"\copy checks FROM bad", r"\copy missing FROM rows"]:
+            result = run(f"BEGIN;\n{cmd}\nSELECT 99;\nROLLBACK;\nBEGIN;\nSELECT 42;\nROLLBACK;\n")
+            assert result.returncode and result.stdout == "42\n" and "ROLLBACK" in result.stderr, result
+            assert query("SELECT count(*) FROM checks") == "0"
+
+        result = run(r"""BEGIN;
+\out results
+SELECT 40
+ + 2
+\write query.sql
+\g
+\qecho end
+\echo terminal
+\warn warning
+\copy checks FROM rows
+COMMIT;
+wrong
+ROLLBACK;
+\o
+BEGIN;
+SELECT 43;
+ROLLBACK;
+""")
+        assert result.returncode and result.stdout == "terminal\n43\n", result
+        assert (root / "query.sql").read_text() == "SELECT 40\n + 2\n"
+        assert (root / "results").read_text() == "42\nend\n"
+        assert "warning" in result.stderr and "COPY 2" in result.stderr, result
+        assert re.search(r"Type [0-9a-f]{8} to commit:", result.stderr), result
+
+        result = sp.run([binary], cwd=directory, text=True, capture_output=True, timeout=10,
+                        input=r"""BEGIN;
+\o formatted
+SELECT 17 AS answer;
+COMMIT;
+wrong
+SELECT 1/0;
+ROLLBACK;
+""")
+        assert result.returncode and "division by zero" in result.stderr, result
+        assert "to commit:" in result.stderr and "to commit:" not in result.stdout, result
+        assert (root / "formatted").read_text() == "answer\n17\nSELECT 1\nROLLBACK\n"
+        result = run("SELECT 1\n\\w rows\n\\r\n")
+        assert result.returncode and "Refused" in result.stderr, result
+
+        result = run(r"""BEGIN;
+SET LOCAL statement_timeout = '100ms';
+\copy (SELECT pg_sleep(5)) TO interrupted
+\copy checks TO extra
+ROLLBACK;
+BEGIN;
+SELECT 42;
+ROLLBACK;
+""")
+        assert result.returncode and result.stdout == "42\n" and "Incomplete export" in result.stderr, result
+        assert (root / "interrupted").exists() and not (root / "extra").exists()
+
+        os.mkfifo(root / "fifo")
+        for cmd in [r"\o rows", r"\w empty", r"\o |cat", r"\o $HOME/file", r"\o ~/file",
+                    r"\copy checks TO rows", r"\copy checks FROM STDIN", r"\copy checks FROM fifo",
+                    r"\copy checks TO PROGRAM 'cat'", r"\copy checks TO '|cat'",
+                    r"\copy (SELECT 1) TO STDOUT -- ) TO extra", r"\copy checks TO extra; COMMIT"]:
+            result = run(f"BEGIN;\n{cmd}\nSELECT 42;\nROLLBACK;\n")
+            assert result.returncode and result.stdout == "42\n" and "Refused" in result.stderr, result
+        assert (root / "rows").read_text() == "17\n18\n"
+        result = run("\\copy checks TO extra\n")
+        assert result.returncode and not (root / "extra").exists() and not (root / "empty").exists()
+
+        def limit_file():
+            signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+            resource.setrlimit(resource.RLIMIT_FSIZE, (1024, 1024))
+
+        result = run(r"""BEGIN;
+\copy (SELECT repeat('x', 4000) FROM generate_series(1,100)) TO partial
+SELECT 42;
+ROLLBACK;
+""", preexec_fn=limit_file)
+        assert result.returncode and "Incomplete export" in result.stderr and result.stdout == "42\n", result
+
+        with sp.Popen([binary, "-qAt"], stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE,
+                      cwd=directory) as p:
+            p.stdin.write(b"BEGIN;\n\\copy (SELECT repeat('x', 16384) FROM generate_series(1,256)) TO STDOUT\n")
+            p.stdin.flush()
+            assert select.select([p.stdout], [], [], 5)[0]
+            assert p.stdout.read(1) == b"x"
+            p.send_signal(signal.SIGINT)
+            out, err = p.communicate(b"ROLLBACK;\nBEGIN;\nSELECT 42;\nROLLBACK;\n", timeout=5)
+            assert p.returncode == 1 and b"Incomplete export" in err and out.endswith(b"42\n"), (binary, p.returncode, out[-50:], err)
 
 
 def check_bindings(binary):
@@ -728,6 +851,7 @@ for language in ["go", "rust"]:
     binary = Path(__file__).resolve().parents[1] / "bin" / ("spsql-" + language)
     check_service_failure(binary)
     check_password_failure(binary)
+    check_files(binary)
     check_bindings(binary)
     check_query_buffer(binary)
     check_catalog(binary)

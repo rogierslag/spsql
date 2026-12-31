@@ -91,6 +91,32 @@ impl Connection {
     pub fn show_error(&self) {
         eprintln!("{}", self.client.last_error);
     }
+    fn record(&mut self, tag: String) {
+        if self.tags.len() == 20 {
+            self.tags.pop_front();
+            self.omitted += 1
+        }
+        self.tags.push_back(tag)
+    }
+    pub fn copy(&mut self, t: &mut crate::files::Transfer) -> Result<(), String> {
+        let _interrupt = crate::files::Interrupt::install().map_err(|e| e.to_string())?;
+        let result =
+            self.client
+                .exchange(&t.sql.clone(), &[], &self.output, Request::Execute, Some(t));
+        let local = t.finish();
+        if !t.input && (local.is_err() || !matches!(result, Ok(Some(_)))) {
+            eprintln!("Incomplete export.")
+        }
+        if let Err(e) = local {
+            self.failed = true;
+            eprintln!("{e}")
+        }
+        match result.map_err(|e| format!("Session stopped. {e}"))? {
+            Some(tag) => self.record(tag),
+            None => self.failed = true,
+        }
+        Ok(())
+    }
     pub fn execute(&mut self, sql: &str, params: &[String]) -> Result<(), String> {
         self.request(sql, params, Request::Execute)
     }
@@ -131,11 +157,7 @@ impl Connection {
                     && sql != "BEGIN"
                     && sql != crate::TRANSACTION_LIMITS
                 {
-                    if self.tags.len() == 20 {
-                        self.tags.pop_front();
-                        self.omitted += 1;
-                    }
-                    self.tags.push_back(tag);
+                    self.record(tag);
                 }
                 Ok(())
             }

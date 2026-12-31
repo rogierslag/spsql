@@ -497,10 +497,17 @@ Append S for system objects, + for details, x for one expanded result
 				return err
 			}
 			code := fmt.Sprintf("%x", token)
-			if _, err := fmt.Fprintf(os.Stderr, "Type %s to commit: ", code); err != nil {
+			// Let the editor display the input prompt after entering raw mode.
+			prompt := ""
+			challenge := "Type " + code + " to commit: "
+			if terminalInput {
+				challenge = "Commit code: " + code + "\n"
+				prompt = "Type the code to commit: "
+			}
+			if _, err := fmt.Fprint(os.Stderr, challenge); err != nil {
 				return err
 			}
-			answer, e := read("")
+			answer, e := read(prompt)
 			if e != nil || strings.TrimSpace(answer) != code {
 				failed = true
 				fmt.Fprintln(os.Stderr, "Commit cancelled.")

@@ -353,8 +353,15 @@ Append S for system objects, + for details, x for one expanded result
                 let mut bytes = [0u8; 4];
                 File::open("/dev/urandom")?.read_exact(&mut bytes)?;
                 let code = format!("{:08x}", u32::from_be_bytes(bytes));
-                write!(io::stderr(), "Type {code} to commit: ")?;
-                let answer = match read(&mut editor, "") {
+                // Let the editor display the input prompt after entering raw mode.
+                let prompt = if io::stdin().is_terminal() {
+                    writeln!(io::stderr(), "Commit code: {code}")?;
+                    "Type the code to commit: "
+                } else {
+                    write!(io::stderr(), "Type {code} to commit: ")?;
+                    ""
+                };
+                let answer = match read(&mut editor, prompt) {
                     Err(ReadlineError::Interrupted) => None,
                     other => other?,
                 };

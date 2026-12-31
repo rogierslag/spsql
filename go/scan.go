@@ -3,15 +3,16 @@ package main
 import "strings"
 
 // Scan complete physical lines, preserving the original SQL for PostgreSQL.
-// Only the first two tokens matter for the guard. Never split a batch.
+// Keep the full BEGIN clause for the isolation allowlist. Never split a batch.
 type scanner struct {
-	quote           byte
-	escape          bool
-	continuedEscape bool
-	dollar          string
-	depth           int
-	first, second   string
-	ended           bool
+	quote                         byte
+	escape                        bool
+	continuedEscape               bool
+	dollar                        string
+	depth                         int
+	first, second                 string
+	setsIsolation, pendingSetting bool
+	ended                         bool
 }
 
 func (s *scanner) open() bool { return s.quote != 0 || s.dollar != "" || s.depth > 0 }
@@ -22,8 +23,20 @@ func (s *scanner) token(t string) {
 	}
 	if s.first == "" {
 		s.first = strings.ToUpper(t)
+	} else if s.first == "BEGIN" && s.ended {
+		s.second = "?"
 	} else if s.second == "" {
 		s.second = strings.ToUpper(t)
+		s.pendingSetting = s.first == "SET" && (s.second == "LOCAL" || s.second == "SESSION")
+		s.setsIsolation = s.first == "SET" && s.second == "TRANSACTION_ISOLATION"
+	} else if s.pendingSetting {
+		s.setsIsolation = strings.EqualFold(t, "TRANSACTION_ISOLATION")
+		s.pendingSetting = false
+	} else if s.first == "SET" && s.second == "TRANSACTION" {
+		// ISOLATION can follow another transaction mode, such as READ ONLY.
+		s.setsIsolation = s.setsIsolation || strings.EqualFold(t, "ISOLATION")
+	} else if s.first == "BEGIN" && len(s.second) <= len("ISOLATION LEVEL READ UNCOMMITTED") {
+		s.second += " " + strings.ToUpper(t)
 	}
 	s.ended = false
 	s.continuedEscape = false
@@ -136,6 +149,20 @@ func (s *scanner) scanLine(line string, interactive bool, refs *[]int) (bool, in
 		}
 	}
 	return s.ended && !s.open(), len(line)
+}
+
+func (s scanner) begin() string {
+	if s.first != "BEGIN" {
+		return ""
+	}
+	switch s.second {
+	case "":
+		return "BEGIN"
+	case "ISOLATION LEVEL READ UNCOMMITTED", "ISOLATION LEVEL READ COMMITTED",
+		"ISOLATION LEVEL REPEATABLE READ", "ISOLATION LEVEL SERIALIZABLE":
+		return "BEGIN " + s.second
+	}
+	return ""
 }
 
 func (s scanner) command() string {

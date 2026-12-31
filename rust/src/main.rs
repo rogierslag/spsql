@@ -510,15 +510,22 @@ Append S for system objects, + for details, x for one expanded result
             continue;
         }
         match (state, current.command()) {
-            ("LOCKED", "BEGIN") if !describe => {
-                db.execute("BEGIN", &[])?;
+            ("LOCKED" | "TX", _) if !describe && current.sets_isolation => {
+                db.failed = true;
+                eprintln!(
+                    "Refused. spsql runs a timeout query immediately after BEGIN. Set isolation when starting a new transaction, for example BEGIN ISOLATION LEVEL SERIALIZABLE;"
+                )
+            }
+            ("LOCKED", _) => {
+                let Some(begin) = current.begin().filter(|_| !describe) else {
+                    db.failed = true;
+                    eprintln!("Refused. Use BEGIN; first.");
+                    continue;
+                };
+                db.execute(begin, &[])?;
                 if db.state() == "TX" {
                     db.execute(TRANSACTION_LIMITS, &[])?;
                 }
-            }
-            ("LOCKED", _) => {
-                db.failed = true;
-                eprintln!("Refused. Use BEGIN; first.")
             }
             (_, "ROLLBACK") if !describe => db.execute("ROLLBACK", &[])?,
             ("FAILED", _) => {

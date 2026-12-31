@@ -183,7 +183,7 @@ impl Connection {
                     self.omitted = 0;
                 } else if let Some(tag) = tag
                     && matches!(request, Request::Execute | Request::Named(_))
-                    && sql != "BEGIN"
+                    && tag != "BEGIN"
                     && sql != crate::TRANSACTION_LIMITS
                 {
                     self.record(tag);

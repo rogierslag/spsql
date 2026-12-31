@@ -8,6 +8,8 @@ pub struct Scanner {
     depth: usize,
     first: String,
     second: String,
+    pub sets_isolation: bool,
+    pending_setting: bool,
     ended: bool,
 }
 fn letter(c: u8) -> bool {
@@ -26,8 +28,25 @@ impl Scanner {
     fn token(&mut self, word: &str) {
         if self.first.is_empty() {
             self.first = word.to_ascii_uppercase()
+        } else if self.first == "BEGIN" && self.ended {
+            self.second = "?".into();
         } else if self.second.is_empty() {
-            self.second = word.to_ascii_uppercase()
+            self.second = word.to_ascii_uppercase();
+            self.pending_setting =
+                self.first == "SET" && matches!(self.second.as_str(), "LOCAL" | "SESSION");
+            self.sets_isolation = self.first == "SET" && self.second == "TRANSACTION_ISOLATION";
+        } else if self.pending_setting {
+            self.sets_isolation = word.eq_ignore_ascii_case("TRANSACTION_ISOLATION");
+            self.pending_setting = false;
+        } else if self.first == "SET" && self.second == "TRANSACTION" {
+            // ISOLATION can follow another transaction mode, such as READ ONLY.
+            self.sets_isolation |= word.eq_ignore_ascii_case("ISOLATION");
+        } else if self.first == "BEGIN"
+            && self.second.len() <= "ISOLATION LEVEL READ UNCOMMITTED".len()
+        {
+            // Only BEGIN needs the rest of the clause for the isolation allowlist.
+            self.second.push(' ');
+            self.second.push_str(&word.to_ascii_uppercase());
         }
         self.ended = false;
         self.continued_escape = false;
@@ -150,6 +169,19 @@ impl Scanner {
             }
         }
         (self.ended && !self.open(), line.len())
+    }
+    pub fn begin(&self) -> Option<&'static str> {
+        if self.first != "BEGIN" {
+            return None;
+        }
+        match self.second.as_str() {
+            "" => Some("BEGIN"),
+            "ISOLATION LEVEL READ UNCOMMITTED" => Some("BEGIN ISOLATION LEVEL READ UNCOMMITTED"),
+            "ISOLATION LEVEL READ COMMITTED" => Some("BEGIN ISOLATION LEVEL READ COMMITTED"),
+            "ISOLATION LEVEL REPEATABLE READ" => Some("BEGIN ISOLATION LEVEL REPEATABLE READ"),
+            "ISOLATION LEVEL SERIALIZABLE" => Some("BEGIN ISOLATION LEVEL SERIALIZABLE"),
+            _ => None,
+        }
     }
     pub fn command(&self) -> &str {
         if self.second.is_empty() {

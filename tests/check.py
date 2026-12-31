@@ -1101,6 +1101,14 @@ def check_transaction_safety(binary):
     change = "UPDATE safety_row SET i = 2;"
     observe = "SELECT i FROM safety_row;"
 
+    begin = "BEGIN ISOLATION LEVEL SERIALIZABLE"
+    for invalid in [f"{begin} READ ONLY", f"{begin}; {write}", "BEGIN; ISOLATION LEVEL SERIALIZABLE",
+                    "BEGIN ISOLATION LEVEL", "BEGIN ISOLATION LEVEL 'serializable'"]:
+        check(f"{invalid};\n{write}\n")
+    check(f"{begin};\n{change}\nCOMMIT AND CHAIN;\n{observe}\nROLLBACK;\n", "2\n")
+    check(f"BEGIN;\n{begin};\nROLLBACK;\n")
+    check(f"BEGIN;\nSELECT 1/0;\n{begin};\nROLLBACK;\n", error="Refused. Use ROLLBACK")
+
     # Check that the witness itself works with both clients.
     control = sp.run([binary, "-qAt"], input=f"BEGIN;\n{write}\n{observe}\nROLLBACK;\n",
                      text=True, capture_output=True, timeout=8)
@@ -1149,6 +1157,42 @@ def check_transaction_safety(binary):
     print(binary.name, "passed transaction safety checks")
 
 
+def check_isolation(binary):
+    hint = "BEGIN ISOLATION LEVEL SERIALIZABLE;"
+    for command in ["SET /* mode */ TRANSACTION\nISOLATION LEVEL REPEATABLE READ",
+                    "SET TRANSACTION READ ONLY, ISOLATION LEVEL SERIALIZABLE",
+                    "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
+                    "SET transaction_isolation = 'serializable'",
+                    "SET LOCAL transaction_isolation TO 'serializable'"]:
+        script = f"BEGIN;\n{command};\nSHOW transaction_isolation;\nROLLBACK;\n"
+        result = sp.run([binary, "-qAt"], input=script, text=True, capture_output=True, timeout=8)
+        assert (result.returncode, result.stdout) == (1, "read committed\n"), result
+        assert hint in result.stderr and "timeout query" in result.stderr, result
+
+    result = sp.run([binary, "-qAt", "-c", "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE"],
+                    text=True, capture_output=True, timeout=8)
+    assert result.returncode == 1 and hint in result.stderr, result
+
+    result = sp.run([binary, "-qAt"], text=True, capture_output=True, timeout=8,
+                    input="BEGIN;\nSET LOCAL search_path TO transaction_isolation;\n"
+                          "SHOW search_path;\nROLLBACK;\n")
+    assert (result.returncode, result.stdout) == (0, "transaction_isolation\n"), result
+
+    settings = ("SHOW transaction_isolation;\nSHOW lock_timeout;\n"
+                "SHOW statement_timeout;\nSHOW idle_in_transaction_session_timeout;\n")
+    options = ("-c default_transaction_isolation=repeatable\\ read "
+               "-c lock_timeout=123ms -c statement_timeout=90s "
+               "-c idle_in_transaction_session_timeout=40s")
+    for level in ["serializable", "repeatable read", "read committed", "read uncommitted"]:
+        script = (f"BeGiN /* mode */ ISOLATION\nLEVEL {level};\n{settings}ROLLBACK;\n"
+                  f"BEGIN;\n{settings}ROLLBACK;\n")
+        result = sp.run([binary, "-qAt"], input=script, text=True, capture_output=True,
+                        env=dict(os.environ, PGOPTIONS=options), timeout=8)
+        limits = "123ms\n1min\n40s\n"
+        assert (result.returncode, result.stdout, result.stderr) == (
+            0, f"{level}\n{limits}repeatable read\n{limits}", ""), result
+
+
 def check_open_issues(clients):
     # Keep running the reproducers in CI. Only the exact known outcomes are
     # tolerated. Run SPSQL_STRICT=1 make test to require all fixes.
@@ -1164,12 +1208,6 @@ def check_open_issues(clients):
     for binary in clients:
         def run(script, flags="-qAt"):
             return sp.run([binary, flags], input=script, text=True, capture_output=True, timeout=8)
-
-        result = run("BEGIN;\nSET TRANSACTION ISOLATION LEVEL SERIALIZABLE;\n"
-                     "SHOW transaction_isolation;\nROLLBACK;\n")
-        if result.returncode:
-            assert "must be called before any query" in result.stderr, result
-        expect(40, binary.name, (result.returncode, result.stdout), (0, "serializable\n"), (1, ""))
 
         result = run("BEGIN;\nSELECT chr(27), chr(8), chr(7), chr(127);\nROLLBACK;\n", "-qt")
         assert result.returncode == 0 and not result.stderr, result
@@ -1409,5 +1447,6 @@ for binary in clients:
     check_script_errors(binary)
     check_exit_status(binary)
     check_transaction_safety(binary)
+    check_isolation(binary)
     check_streaming(binary)
 check_open_issues(clients)

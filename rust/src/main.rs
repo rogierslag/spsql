@@ -359,9 +359,7 @@ Append S for system objects, + for details, x for one expanded result
                         }
                         _ => {
                             db.failed = true;
-                            eprintln!(
-                                "Refused. Unsupported command or arguments. Use \\? for help."
-                            )
+                            eprintln!("Refused. {}", local::refusal(command))
                         }
                     }
                 }
@@ -421,9 +419,9 @@ Append S for system objects, + for details, x for one expanded result
                     "\\g" => (),
                     "\\gx" => expanded = true,
                     "\\gdesc" => describe = true,
-                    _ => {
+                    suffix => {
                         db.failed = true;
-                        eprintln!("Refused. Unsupported command or arguments. Use \\? for help.");
+                        eprintln!("Refused. {}", local::refusal(suffix));
                         pending.clear();
                         scanner = Scanner::default();
                         continue;

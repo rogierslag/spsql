@@ -57,6 +57,9 @@ func catalogQuery(line string) *catalogRequest {
 			}
 		}
 	}
+	if strings.ContainsRune(arg, '`') {
+		return nil
+	}
 	name, schema, ok := catalogPattern(arg)
 	if !ok || arg != "" && name == "" {
 		return nil

@@ -13,6 +13,9 @@ fn valid_filters(filters: &str, allowed: &str) -> bool {
 pub fn query(line: &str) -> Option<Request> {
     let mut command = line.split_whitespace().next()?;
     let arg = line[command.len()..].trim();
+    if arg.contains('`') {
+        return None;
+    }
     // The first x in \dx belongs to the command.
     let (mut verbose, mut system, mut expanded) = (false, false, false);
     while command.len() > 2 && command != "\\dx" {

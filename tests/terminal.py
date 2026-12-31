@@ -61,6 +61,22 @@ def check(binary):
                 os.write(master, b"SELECT 'customer-' || (:'customer'::int + 1);\r")
                 expect(b"customer-42")
                 expect(b"[TX]>")
+                os.write(master, b"SELECT nextval('refusal_probe')\r")
+                expect(b"... ")
+                os.write(master, b"\\gexec\r")
+                expect(b"Automatic execution is disabled")
+                expect(b"... ")
+                os.write(master, b"\\r\r")
+                expect(b"[TX]>")
+                os.write(master, b"SELECT 1/0;\r")
+                expect(b"[FAILED]>")
+                os.write(master, b"\\watch\r")
+                expect(b"Automatic execution is disabled")
+                expect(b"[FAILED]>")
+                os.write(master, b"ROLLBACK;\r")
+                expect(b"[LOCKED]>")
+                os.write(master, b"BEGIN;\r")
+                expect(b"[TX]>")
                 os.write(master, b"INSERT INTO checks VALUES (17);\r")
                 expect(b"INSERT 0 1")
                 expect(b"[TX]>")
@@ -100,6 +116,7 @@ def check(binary):
         os.close(master)
     count = sp.check_output(["psql", "-XAtc", "SELECT count(*) FROM checks"])
     assert count.strip() == b"0"
+    assert sp.check_output(["psql", "-XAtc", "SELECT is_called FROM refusal_probe"]).strip() == b"f"
     print(binary.name, "passed interactive cancellation")
 
 

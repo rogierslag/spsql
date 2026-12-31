@@ -510,7 +510,7 @@ Append S for system objects, + for details, x for one expanded result
 					}
 				} else {
 					failed = true
-					fmt.Fprintln(os.Stderr, "Refused. Unsupported command or arguments. Use \\? for help.")
+					fmt.Fprintln(os.Stderr, "Refused.", refusal(s))
 				}
 			}
 			continue
@@ -569,7 +569,7 @@ Append S for system objects, + for details, x for one expanded result
 						describe = true
 					default:
 						failed = true
-						fmt.Fprintln(os.Stderr, "Refused. Unsupported command or arguments. Use \\? for help.")
+						fmt.Fprintln(os.Stderr, "Refused.", refusal(suffix))
 						pending.Reset()
 						scan = scanner{}
 						continue

@@ -17,6 +17,9 @@ type binding struct {
 
 // Values are text. A doubled quote inside a quoted argument is one quote.
 func bindArgs(input string) ([][]byte, bool) {
+	if strings.ContainsRune(input, '`') {
+		return nil, false
+	}
 	var args [][]byte
 	for input != "" {
 		var value strings.Builder

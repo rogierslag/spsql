@@ -16,6 +16,25 @@ var sqlHelp string
 //go:embed postgres-copyright.txt
 var copyright string
 
+func refusal(line string) string {
+	switch strings.Fields(line)[0] {
+	case `\;`:
+		return `Send one statement at a time.`
+	case `\gexec`, `\watch`:
+		return `Automatic execution is disabled. Use \g with a new query.`
+	case `\!`, `\getenv`, `\setenv`:
+		return `Shell and environment commands are disabled.`
+	case `\cd`:
+		return `The working directory is fixed. Use an explicit path.`
+	case `\startpipeline`, `\sendpipeline`, `\syncpipeline`, `\endpipeline`, `\flushrequest`, `\flush`, `\getresults`:
+		return `Pipelines are disabled. Wait for each statement to finish.`
+	case `\s`:
+		return `History stays in memory. Use \w to save the current query.`
+	default:
+		return `Unsupported command or arguments. Use \? for help.`
+	}
+}
+
 func (o *outputOptions) local(command, arg string) bool {
 	if strings.ContainsRune(arg, '`') || strings.IndexFunc(arg, unicode.IsControl) >= 0 {
 		return false

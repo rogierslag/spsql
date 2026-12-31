@@ -114,6 +114,20 @@ def check(binary):
     finally:
         os.close(slave)
         os.close(master)
+    # Redirected CSV preserves line breaks. A terminal must escape controls
+    # without breaking the quoting of commas or double quotes.
+    master, slave = pty.openpty()
+    try:
+        result = sp.run([binary, "-qt", "--csv", "-cBEGIN", "-c",
+                         """SELECT 'a,b', 'a"b', 'x' || chr(10) || 'y', chr(27)""", "-cROLLBACK"],
+                        stdin=sp.DEVNULL, stdout=slave, stderr=sp.PIPE, timeout=5)
+        assert result.returncode == 0 and not result.stderr, result
+        assert select.select([master], [], [], 5)[0]
+        row = os.read(master, 4096)
+        assert row.startswith(b'"a,b","a""b",x\\ny,') and b"\x1b" not in row, row
+    finally:
+        os.close(slave)
+        os.close(master)
     count = sp.check_output(["psql", "-XAtc", "SELECT count(*) FROM checks"])
     assert count.strip() == b"0"
     assert sp.check_output(["psql", "-XAtc", "SELECT is_called FROM refusal_probe"]).strip() == b"f"

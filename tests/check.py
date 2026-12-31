@@ -1185,6 +1185,69 @@ def check_open_issues(clients):
             raise AssertionError("Open bugs reproduced: " + ", ".join(known))
 
 
+def check_script_output(clients):
+    # Compare bytes so CR, embedded LF and NUL separators cannot be normalised.
+    sql = r"""BEGIN;
+SELECT NULL::text AS "n,ull", '' AS empty, 'a,b' AS "q""uote",
+       E'x\ry\nz' AS "two
+lines", 'a"b', '\.', 'a|b', '東京', i FROM generate_series(1,3) i;
+SELECT 1 AS a WHERE false;
+SELECT FROM generate_series(1,2);
+SELECT repeat('é',65537) || ',"' AS big;
+ROLLBACK;
+"""
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        path = Path(directory) / "output.sql"
+        path.write_text(sql)
+
+        def run(client, args, data=sql):
+            return sp.run([*client, *args], input=data.encode(), capture_output=True, timeout=8)
+
+        formats = [
+            ["--csv"], ["-A", "--csv", "-F", ";", "-R", "!"], ["--csv", "-A"],
+            ["-A"], ["-A", "-F", "", "-R", ""], ["-A", "-F", "☃", "-R", "∴"],
+            ["-A", "--field-separator=::", "--record-separator=||"],
+            ["-Az0"], ["-A", "--record-separator-zero"], ["-A", "--field-separator-zero"],
+            ["-A", "-F", "!", "-z", "-R", "?", "-0"],
+            ["-Az0", "-F", "!", "-R", "?"],
+        ]
+        for flags in formats:
+            for tuples in [[], ["-t"]]:
+                for source in [[], ["-f", path], ["-f-"]]:
+                    args = ["-q", *flags, *tuples, *source]
+                    ref = run(["psql", "-X"], args)
+                    assert (ref.returncode, ref.stderr) == (0, b""), (args, ref.stderr)
+                    for binary in clients:
+                        result = run([binary], args)
+                        assert (result.returncode, result.stderr) == (0, b""), (binary, args, result.stderr)
+                        assert result.stdout == ref.stdout, (binary, args, result.stdout[:200],
+                                                              ref.stdout[:200], len(result.stdout), len(ref.stdout))
+
+        # Default output deliberately streams escaped, tab-separated text.
+        data = "BEGIN;\nSELECT 1 AS id, NULL::text AS n, E'a\\nb' AS note;\nROLLBACK;\n"
+        for flags, expected in [(["-q"], b"id\tn\tnote\n1\t<NULL>\ta\\nb\n"),
+                                (["-qt"], b"1\t<NULL>\ta\\nb\n")]:
+            ref = run(["psql", "-X"], flags, data)
+            assert ref.returncode == 0 and not ref.stderr, ref
+            # psql wraps the newline across two physical table rows.
+            rows = [line.split(b"|") for line in ref.stdout.splitlines() if b"|" in line]
+            assert [col.replace(b" ", b"") for col in rows[-2]] == [b"1", b"", b"a+"], ref
+            assert [col.strip() for col in rows[-1]] == [b"", b"", b"b"], ref
+            assert (b"id" in ref.stdout) == (flags == ["-q"]), ref
+            for binary in clients:
+                result = run([binary], flags, data)
+                assert (result.returncode, result.stderr, result.stdout) == (0, b"", expected), result
+
+        for flags in [["--csv"], ["-At"], ["-A", "-R", "!"]]:
+            for args in [flags, [*flags, "-f", path]]:
+                ref = run(["psql", "-X"], args)
+                for binary in clients:
+                    result = run([binary], args)
+                    assert result.returncode == ref.returncode == 0 and result.stdout == ref.stdout, (binary, args)
+                    assert (b"[LOCKED]" in result.stderr) == ("-f" not in args), args
+                    assert b"[LOCKED]" not in result.stdout and b"ROLLBACK" in result.stdout, args
+
+
 def check_script_errors(binary):
     def run(args, sql="", reference=False):
         client = ["psql", "-X"] if reference else [binary]
@@ -1327,6 +1390,7 @@ query("INSERT INTO users VALUES (1, 'still here')")
 query("CREATE TABLE checks (i int)")
 bin_dir = Path(__file__).resolve().parents[1] / "bin"
 clients = [bin_dir / "spsql-go", bin_dir / "spsql-rust"]
+check_script_output(clients)
 for binary in clients:
     check_service_failure(binary)
     check_password_failure(binary)

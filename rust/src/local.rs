@@ -28,6 +28,7 @@ fn toggle(setting: &mut bool, value: &str) -> bool {
 
 impl Output {
     fn format(&mut self, unaligned: bool) {
+        self.csv = false;
         self.unaligned = unaligned;
         self.raw = unaligned && !io::stdout().is_terminal();
         if !self.custom_separator {
@@ -88,7 +89,9 @@ impl Output {
                 match key {
                     "" => println!(
                         "format {}\ntuples_only {}\nexpanded {}\nfieldsep {}\ntitle {}\nnull {}\nfooter {}",
-                        if self.unaligned {
+                        if self.csv {
+                            "csv"
+                        } else if self.unaligned {
                             "unaligned"
                         } else {
                             "aligned"

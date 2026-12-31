@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/chzyer/readline"
@@ -86,7 +87,7 @@ func run() error {
 	readingStdin := !batch
 	terminalInput := readline.IsTerminal(int(os.Stdin.Fd()))
 	interactive := terminalInput && !batch
-	output.hideLimits = batch || output.quiet
+	output.hideLimits = batch || output.quiet || (output.unaligned && !interactive)
 	output.raw = output.unaligned && !readline.IsTerminal(int(os.Stdout.Fd()))
 	if terminalInput && (interactive || !stdinSQL) {
 		terminal, err := readline.NewEx(&readline.Config{DisableAutoSaveHistory: true, HistoryLimit: 100})
@@ -777,24 +778,66 @@ func execute(db *pgconn.PgConn, name, sql string, params [][]byte, output output
 	}
 	hidden := sql == transactionLimits && output.hideLimits
 	out := bufio.NewWriter(output.writer())
+	csv := output.csv && !output.expanded
+	separator, record, end := output.separator, output.recordSeparator, "\n"
+	if csv {
+		separator, record = ",", "\n"
+	}
+	if record == "\x00" {
+		end = record
+	}
+	// A custom -R goes between records. Only -0 also changes the final newline.
+	custom := output.unaligned && !output.expanded && record != "\n"
+	pendingRecord := false
+	startRecord := func() {
+		if pendingRecord {
+			out.WriteString(record)
+		}
+	}
+	finishRecord := func() error {
+		if custom {
+			pendingRecord = true
+			return nil
+		}
+		return out.WriteByte('\n')
+	}
 	field := func(i int, text string) {
 		if i > 0 {
-			out.WriteString(output.separator)
+			out.WriteString(separator)
 		}
 		if !output.raw && !(output.file != nil && output.unaligned) {
-			text = safe(text)
+			if csv {
+				// Preserve CSV punctuation while escaping terminal controls.
+				var escaped strings.Builder
+				for _, c := range text {
+					if unicode.IsControl(c) {
+						escaped.WriteString(safe(string(c)))
+					} else {
+						escaped.WriteRune(c)
+					}
+				}
+				text = escaped.String()
+			} else {
+				text = safe(text)
+			}
 		}
-		out.WriteString(text)
+		if csv && (text == `\.` || strings.ContainsAny(text, ",\"\r\n")) {
+			out.WriteByte('"')
+			out.WriteString(strings.ReplaceAll(text, `"`, `""`))
+			out.WriteByte('"')
+		} else {
+			out.WriteString(text)
+		}
 	}
 	fields := result.FieldDescriptions()
-	if !hidden && !output.tuples && len(fields) > 0 && output.title != "" {
+	if !hidden && !output.tuples && len(fields) > 0 && !csv && output.title != "" {
 		fmt.Fprintln(out, output.title)
 	}
 	if !hidden && !output.tuples && !output.expanded && len(fields) > 0 {
 		for i, f := range fields {
 			field(i, f.Name)
 		}
-		out.WriteByte('\n')
+		finishRecord()
 	}
 	var rows int
 	for result.NextRow() {
@@ -805,6 +848,7 @@ func execute(db *pgconn.PgConn, name, sql string, params [][]byte, output output
 		if output.unaligned && len(fields) == 0 {
 			continue
 		}
+		startRecord()
 		if output.expanded && !output.tuples {
 			fmt.Fprintf(out, "-[ RECORD %d ]-\n", rows)
 		}
@@ -823,7 +867,7 @@ func execute(db *pgconn.PgConn, name, sql string, params [][]byte, output output
 				field(i, string(cell))
 			}
 		}
-		if err := out.WriteByte('\n'); err != nil {
+		if err := finishRecord(); err != nil {
 			return err
 		}
 	}
@@ -834,15 +878,20 @@ func execute(db *pgconn.PgConn, name, sql string, params [][]byte, output output
 	}
 	// A SELECT can return rows without columns.
 	if !hidden && output.unaligned && (len(fields) > 0 || tag.Select()) {
-		if !output.tuples && !output.noFooter {
-			if len(fields) == 0 {
-				fmt.Fprintln(out)
-			}
+		if !output.tuples && len(fields) == 0 {
+			finishRecord()
+		}
+		if !csv && !output.tuples && !output.noFooter {
+			startRecord()
 			suffix := "s"
 			if rows == 1 {
 				suffix = ""
 			}
-			fmt.Fprintf(out, "(%d row%s)\n", rows, suffix)
+			fmt.Fprintf(out, "(%d row%s)", rows, suffix)
+			finishRecord()
+		}
+		if pendingRecord {
+			out.WriteString(end)
 		}
 	} else if !hidden && !output.quiet {
 		fmt.Fprintln(out, tag.String())

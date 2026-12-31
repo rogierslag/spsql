@@ -88,7 +88,9 @@ func (o *outputOptions) local(command, arg string) bool {
 		switch key {
 		case "":
 			format := "aligned"
-			if o.unaligned {
+			if o.csv {
+				format = "csv"
+			} else if o.unaligned {
 				format = "unaligned"
 			}
 			fmt.Printf("format %s\ntuples_only %t\nexpanded %t\nfieldsep %s\ntitle %s\nnull %s\nfooter %t\n", format, o.tuples, o.expanded, safe(o.separator), o.title, o.nullText(), !o.noFooter)
@@ -132,6 +134,7 @@ func toggle(setting *bool, value string) bool {
 }
 
 func (o *outputOptions) format(unaligned bool) {
+	o.csv = false
 	o.unaligned = unaligned
 	o.raw = unaligned && !readline.IsTerminal(int(os.Stdout.Fd()))
 	if !o.customSeparator {

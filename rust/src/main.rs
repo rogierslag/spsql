@@ -412,6 +412,9 @@ Append S for system objects, + for details, x for one expanded result
             }
             if end < input.len() {
                 match input[end..].trim() {
+                    suffix if !interactive && connect_command(suffix).is_some() => {
+                        return Err("Refused. Database switches must be on a separate line.".into());
+                    }
                     suffix if suffix.split_whitespace().next() == Some(r"\gset") => {
                         prefix = Some(suffix[r"\gset".len()..].trim().to_owned())
                     }
@@ -506,6 +509,15 @@ Append S for system objects, + for details, x for one expanded result
                     db.execute("COMMIT", &[])?
                 } else {
                     db.failed = true;
+                    if !io::stdin().is_terminal() {
+                        let reply = answer.as_deref().unwrap_or_default();
+                        let (_, end) = Scanner::default().scan_line(reply, true, &mut Vec::new());
+                        if connect_command(&reply[end..]).is_some() {
+                            return Err(
+                                "Commit cancelled. Database switch read as confirmation.".into()
+                            );
+                        }
+                    }
                     eprintln!("Commit cancelled.")
                 }
             }

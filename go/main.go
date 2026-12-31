@@ -554,6 +554,9 @@ Append S for system objects, + for details, x for one expanded result
 			pending.WriteString(part)
 			if end < len(line) {
 				suffix := strings.TrimSpace(line[end:])
+				if _, connect := connectCommand(suffix); connect && !interactive {
+					return errors.New("Refused. Database switches must be on a separate line.")
+				}
 				if strings.Fields(suffix)[0] == "\\gset" {
 					capture = true
 					prefix = strings.TrimSpace(suffix[len("\\gset"):])
@@ -673,6 +676,13 @@ Append S for system objects, + for details, x for one expanded result
 			answer, e := read(prompt)
 			if e != nil || strings.TrimSpace(answer) != code {
 				failed = true
+				if !terminalInput {
+					var reply scanner
+					_, end := reply.scanLine(answer, true, nil)
+					if _, connect := connectCommand(answer[end:]); connect {
+						return errors.New("Commit cancelled. Database switch read as confirmation.")
+					}
+				}
 				fmt.Fprintln(os.Stderr, "Commit cancelled.")
 				continue
 			}

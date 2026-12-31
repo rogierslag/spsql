@@ -38,10 +38,14 @@ fn condition(arg: &str, vars: &Variables) -> Result<bool> {
         Some(name) => vars.get(name).map_or("", String::as_str),
         None => arg,
     };
+    Ok(boolean(value)?)
+}
+
+pub fn boolean(value: &str) -> std::result::Result<bool, &'static str> {
     match value.to_ascii_lowercase().as_str() {
         "1" | "t" | "tr" | "tru" | "true" | "y" | "ye" | "yes" | "on" => Ok(true),
         "0" | "f" | "fa" | "fal" | "fals" | "false" | "n" | "no" | "of" | "off" => Ok(false),
-        _ => Err("expected a Boolean condition".into()),
+        _ => Err("expected a Boolean condition"),
     }
 }
 

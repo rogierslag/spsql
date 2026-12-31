@@ -20,12 +20,13 @@ type scriptFile struct {
 type branch struct{ eligible, active, taken, otherwise bool }
 
 type scriptInput struct {
-	files    []scriptFile
-	branches []branch
-	key      string
-	scripted bool
-	topFile  bool
-	skipped  scanner
+	files       []scriptFile
+	branches    []branch
+	key         string
+	scripted    bool
+	stopOnError bool
+	topFile     bool
+	skipped     scanner
 }
 
 func (s *scriptInput) include(arg string, relative bool) error {
@@ -97,6 +98,10 @@ func condition(arg string, v variables) (bool, error) {
 	if name, ok := strings.CutPrefix(arg, ":"); ok {
 		arg = v[name]
 	}
+	return boolean(arg)
+}
+
+func boolean(arg string) (bool, error) {
 	switch strings.ToLower(arg) {
 	case "1", "t", "tr", "tru", "true", "y", "ye", "yes", "on":
 		return true, nil

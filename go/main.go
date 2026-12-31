@@ -27,10 +27,20 @@ JOIN (VALUES ('lock_timeout', 5000),
              ('idle_in_transaction_session_timeout', 300000)) AS limits(name, cap_ms)
 USING (name)`
 
+var errScriptStopped = errors.New("script stopped by ON_ERROR_STOP")
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		var connectionError *pgconn.ConnectionError
+		switch {
+		case errors.Is(err, errScriptStopped):
+			os.Exit(3)
+		case errors.As(err, &connectionError):
+			os.Exit(2)
+		default:
+			os.Exit(1)
+		}
 	}
 }
 
@@ -41,9 +51,10 @@ func run() error {
 			output.file.Close()
 		}
 	}()
+	var scripts scriptInput
 	var actions []action
 	vars := make(variables)
-	dsn, err := output.connectionArgs(os.Args[1:], &actions, vars)
+	dsn, err := output.connectionArgs(os.Args[1:], &actions, vars, &scripts)
 	if errors.Is(err, pflag.ErrHelp) {
 		return nil
 	}
@@ -128,13 +139,13 @@ func run() error {
 	var scan scanner
 	var bound *binding
 	prepared := make(preparedStatements)
-	var scripts scriptInput
 	defer func() {
 		for len(scripts.files) > 0 {
 			scripts.pop()
 		}
 	}()
 	failed, hadFailure := false, false
+	commandMode := false
 	finish := func() error {
 		if err := scripts.finish(); err != nil {
 			return err
@@ -202,13 +213,19 @@ func run() error {
 			return errors.New("connection unavailable")
 		}
 		included := len(scripts.files) > 0 && !(scripts.topFile && len(scripts.files) == 1)
-		commandMode := false
 		if failed {
+			if scripts.stopOnError && !interactive {
+				if commandMode {
+					return errors.New("command stopped by ON_ERROR_STOP")
+				}
+				return errScriptStopped
+			}
 			if included {
 				return errors.New("included script failed")
 			}
 			hadFailure, failed = true, false
 		}
+		commandMode = false
 		var line string
 		if len(scripts.files) > 0 {
 			var e error

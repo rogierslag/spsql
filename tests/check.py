@@ -1185,6 +1185,64 @@ def check_open_issues(clients):
             raise AssertionError("Open bugs reproduced: " + ", ".join(known))
 
 
+def check_script_errors(binary):
+    def run(args, sql="", reference=False):
+        client = ["psql", "-X"] if reference else [binary]
+        return sp.run([*client, "-qAt", *args], input=sql, text=True, capture_output=True,
+                      start_new_session=True, timeout=8,
+                      env=dict(os.environ, PGOPTIONS="-c log_statement=all"))
+
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        path = Path(directory) / "failure.sql"
+        log = root / "log"
+        setup = "BEGIN;\nINSERT INTO checks VALUES (121);\n"
+        recover = "ROLLBACK;\nBEGIN;\nSELECT 'recovered';\nROLLBACK;\n"
+        for settings, stop in [
+            ([], False), (["-vON_ERROR_STOP=1"], True), (["--set=ON_ERROR_STOP=on"], True),
+            (["-v", "ON_ERROR_STOP=YeS"], True), (["-v", "ON_ERROR_STOP=off"], False),
+            (["-vON_ERROR_STOP=true", "--set", "ON_ERROR_STOP"], False),
+            (["-vON_ERROR_STOP=ON", "-vON_ERROR_STOP=0"], False),
+            (["--set=ON_ERROR_STOP=false", "-vON_ERROR_STOP=y"], True),
+        ]:
+            for source in [[], ["-f", path], ["-f", "-"]]:
+                for statement, reason in [("SELECT 1/0;", "division by zero"),
+                                          ("END;", "Refused"), ("COMMIT;", "Commit cancelled")]:
+                    sql = setup + statement + "\n" + recover
+                    path.write_text(sql)
+                    args = settings + source
+                    if statement == "SELECT 1/0;":
+                        ref = run(args, sql, True)
+                        assert ref.returncode == (3 if stop else 0), ref
+                        assert reason in ref.stderr and ref.stdout == ("" if stop else "recovered\n"), ref
+                    start = log.stat().st_size
+                    result = run(args, sql)
+                    statements = log.read_bytes()[start:]
+                    assert result.returncode == (3 if stop else 1), result
+                    assert reason in result.stderr and result.stdout == ("" if stop else "recovered\n"), result
+                    assert (b"ROLLBACK" in statements) != stop, statements
+                    assert not re.search(rb"execute [^:]+: (COMMIT|END)", statements), statements
+                    assert query("TABLE checks") == ""
+
+            path.write_text("SELECT 1/0;\n")
+            result = run([*settings, "-cBEGIN", "-f", path, "-cROLLBACK", "-cBEGIN",
+                          "-cSELECT 7", "-cROLLBACK"])
+            assert (result.returncode, result.stdout) == ((3, "") if stop else (1, "7\n")), result
+            args = [*settings, "-cBEGIN", "-cSELECT 1/0", "-cROLLBACK"]
+            result = run(args)
+            assert result.returncode == 1 and "division by zero" in result.stderr, result
+            assert run(args, reference=True).returncode == (1 if stop else 0)
+            for args, status in [(["-f", path.with_name("absent")], 1),
+                                 (["-d", "spsql_nonexistent_db"], 2)]:
+                for reference in [False, True]:
+                    result = run(settings + args, reference=reference)
+                    assert result.returncode == status and result.stderr and not result.stdout, result
+            result = run(settings, "BEGIN;\n")
+            assert result.returncode == 1 and "uncommitted" in result.stderr, result
+        for invalid in ["", "o", "maybe", "2", "true; COMMIT;"]:
+            result = run(["-v", "ON_ERROR_STOP=" + invalid], "BEGIN;\nSELECT 1;\nROLLBACK;")
+            assert result.returncode == 1 and "ON_ERROR_STOP" in result.stderr and not result.stdout, result
+
+
 def check_exit_status(binary):
     for sql, status in [
         ("BEGIN;\nSELECT 1;\nROLLBACK;", 0),
@@ -1284,6 +1342,7 @@ for binary in clients:
     check(binary)
     check_file_actions(binary)
     check_commands(binary)
+    check_script_errors(binary)
     check_exit_status(binary)
     check_transaction_safety(binary)
     check_streaming(binary)

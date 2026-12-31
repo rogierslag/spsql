@@ -27,7 +27,7 @@ type outputOptions struct {
 	hideLimits, expanded, timing  bool
 }
 
-func (output *outputOptions) connectionArgs(args []string, actions *[]action, vars variables) (string, error) {
+func (output *outputOptions) connectionArgs(args []string, actions *[]action, vars variables, scripts *scriptInput) (string, error) {
 	flags := pflag.NewFlagSet("spsql-go", pflag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	flags.Usage = func() {
@@ -60,6 +60,17 @@ func (output *outputOptions) connectionArgs(args []string, actions *[]action, va
 	}
 	for _, a := range *assignments {
 		name, value, set := strings.Cut(a, "=")
+		if name == "ON_ERROR_STOP" {
+			scripts.stopOnError = false
+			if set {
+				enabled, err := boolean(value)
+				if err != nil {
+					return "", fmt.Errorf("ON_ERROR_STOP: %w", err)
+				}
+				scripts.stopOnError = enabled
+			}
+			continue
+		}
 		if !validName(name) || !utf8.ValidString(value) {
 			return "", errVariable
 		}

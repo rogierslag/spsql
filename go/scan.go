@@ -11,6 +11,7 @@ type scanner struct {
 	dollar                        string
 	depth                         int
 	first, second                 string
+	explainsExecute               bool
 	setsIsolation, pendingSetting bool
 	ended                         bool
 }
@@ -20,6 +21,10 @@ func (s *scanner) token(t string) {
 	// Unicode case folding can turn a non-keyword such as COMMıT into COMMIT.
 	if strings.IndexFunc(t, func(r rune) bool { return r >= 128 }) >= 0 {
 		t = "?"
+	}
+	// EXPLAIN options can span several tokens before EXECUTE.
+	if s.first == "EXPLAIN" && strings.EqualFold(t, "EXECUTE") {
+		s.explainsExecute = true
 	}
 	if s.first == "" {
 		s.first = strings.ToUpper(t)

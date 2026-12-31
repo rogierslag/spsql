@@ -80,6 +80,11 @@ func (s scanner) bindable() bool {
 	return s.allowed()
 }
 
+// The SQL stays the same when the statement named by EXECUTE is replaced.
+func (s scanner) preparable() bool {
+	return s.bindable() && s.first != "EXECUTE" && !s.explainsExecute
+}
+
 type preparedStatements map[string]string
 
 func (p preparedStatements) command(db *pgconn.PgConn, cmd, input, sql string, scan scanner) (*binding, error) {
@@ -101,7 +106,7 @@ func (p preparedStatements) command(db *pgconn.PgConn, cmd, input, sql string, s
 			return &binding{sql: sql, params: args}, nil
 		}
 	case "\\parse":
-		if scan.bindable() && name != "" && len(args) == 0 {
+		if scan.preparable() && name != "" && len(args) == 0 {
 			_, err := db.Prepare(context.Background(), name, sql, nil)
 			if err == nil && db.TxStatus() == 'T' {
 				p[name] = sql

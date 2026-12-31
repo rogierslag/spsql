@@ -41,9 +41,9 @@ func run() error {
 			output.file.Close()
 		}
 	}()
-	var commands []string
+	var actions []action
 	vars := make(variables)
-	dsn, err := output.connectionArgs(os.Args[1:], &commands, vars)
+	dsn, err := output.connectionArgs(os.Args[1:], &actions, vars)
 	if errors.Is(err, pflag.ErrHelp) {
 		return nil
 	}
@@ -65,12 +65,19 @@ func run() error {
 	}
 	defer func() { db.Close(ctx) }()
 	var read, readValue func(string) (string, error)
-	commandMode := len(commands) > 0
+	batch := len(actions) > 0
+	stdinSQL := !batch
+	for _, a := range actions {
+		if a.file && a.value == "-" {
+			stdinSQL = true
+		}
+	}
+	readingStdin := !batch
 	terminalInput := readline.IsTerminal(int(os.Stdin.Fd()))
-	interactive := terminalInput && !commandMode
-	output.hideLimits = commandMode || output.quiet
+	interactive := terminalInput && !batch
+	output.hideLimits = batch || output.quiet
 	output.raw = output.unaligned && !readline.IsTerminal(int(os.Stdout.Fd()))
-	if terminalInput {
+	if terminalInput && (interactive || !stdinSQL) {
 		terminal, err := readline.NewEx(&readline.Config{DisableAutoSaveHistory: true, HistoryLimit: 100})
 		if err != nil {
 			return err
@@ -95,8 +102,8 @@ func run() error {
 	} else {
 		reader := bufio.NewReader(os.Stdin)
 		read = func(prompt string) (string, error) {
-			if !output.quiet && !commandMode {
-				fmt.Print(prompt)
+			if !output.quiet && !batch {
+				fmt.Fprint(os.Stderr, prompt)
 			}
 			line, e := reader.ReadString('\n')
 			if e == io.EOF && line != "" {
@@ -114,21 +121,14 @@ func run() error {
 		return safe(fmt.Sprintf("[%s] %s@%s/%s", environment, info.User, db.Conn().RemoteAddr(), info.Database))
 	}
 	label := connectionLabel()
-	if !output.quiet && !commandMode {
-		fmt.Println("Use BEGIN; to start, end SQL statements with ; and quit with \\q.")
+	if !output.quiet && !batch {
+		fmt.Fprintln(os.Stderr, "Use BEGIN; to start, end SQL statements with ; and quit with \\q.")
 	}
 	var pending strings.Builder
 	var scan scanner
 	var bound *binding
 	prepared := make(preparedStatements)
 	var scripts scriptInput
-	if !commandMode && !interactive {
-		info, err := os.Stdin.Stat()
-		if err != nil {
-			return err
-		}
-		scripts.scripted = info.Mode().IsRegular()
-	}
 	defer func() {
 		for len(scripts.files) > 0 {
 			scripts.pop()
@@ -201,15 +201,16 @@ func run() error {
 		if db.IsClosed() || state == "" {
 			return errors.New("connection unavailable")
 		}
-		inFile := len(scripts.files) > 0
+		included := len(scripts.files) > 0 && !(scripts.topFile && len(scripts.files) == 1)
+		commandMode := false
 		if failed {
-			if inFile {
+			if included {
 				return errors.New("included script failed")
 			}
 			hadFailure, failed = true, false
 		}
 		var line string
-		if inFile {
+		if len(scripts.files) > 0 {
 			var e error
 			line, e = scripts.read()
 			if e == io.EOF {
@@ -217,19 +218,36 @@ func run() error {
 					return err
 				}
 				if pending.Len() != 0 || bound != nil {
-					return errors.New("incomplete included script")
+					return errors.New("incomplete script")
 				}
 				scripts.pop()
+				if !included {
+					scripts.topFile = false
+				}
 				continue
 			}
 			if e != nil {
 				return e
 			}
-		} else if commandMode {
-			if len(commands) == 0 {
+		} else if !readingStdin {
+			if len(actions) == 0 {
 				return finish()
 			}
-			line, commands = commands[0], commands[1:]
+			a := actions[0]
+			actions = actions[1:]
+			if a.file {
+				if a.value == "-" {
+					readingStdin = true
+				} else {
+					if err := scripts.push(a.value); err != nil {
+						return err
+					}
+					scripts.topFile = true
+				}
+				continue
+			}
+			commandMode = true
+			line = a.value
 		} else {
 			var e error
 			prompt := fmt.Sprintf("%s [%s]> ", label, state)
@@ -244,6 +262,16 @@ func run() error {
 				continue
 			}
 			if e == io.EOF {
+				if batch {
+					if err := scripts.finish(); err != nil {
+						return err
+					}
+					if pending.Len() != 0 || bound != nil {
+						return errors.New("incomplete stdin script")
+					}
+					readingStdin = false
+					continue
+				}
 				return finish()
 			}
 			if e != nil {
@@ -287,10 +315,10 @@ func run() error {
 			if !scripts.active() {
 				continue
 			}
-			if inFile {
+			if included || batch {
 				switch cmd {
 				case "\\c", "\\connect", "\\prompt", "\\quit", "\\q":
-					return errors.New("command unavailable in included scripts")
+					return errors.New("command unavailable in script files")
 				}
 			}
 		}
@@ -325,7 +353,7 @@ func run() error {
 				}
 				continue
 			}
-			if (!interactive || inFile) && meta && strings.Fields(s)[0] == "\\gset" {
+			if (!interactive || included) && meta && strings.Fields(s)[0] == "\\gset" {
 				return errors.New("gset cannot execute a binding")
 			}
 			if _, connect := connectCommand(s); !connect && s != "\\r" && s != "\\reset" {
@@ -341,7 +369,7 @@ func run() error {
 			case "\\set", "\\unset", "\\prompt":
 				err := vars.command(cmd, arg, readValue)
 				if err != nil {
-					if !interactive || inFile {
+					if !interactive || included {
 						return err
 					}
 					fmt.Fprintln(os.Stderr, "Refused.", err)
@@ -424,7 +452,7 @@ func run() error {
 					}
 					problem = "Could not connect to the requested database."
 				}
-				if !interactive || inFile {
+				if !interactive || included {
 					return errors.New(problem)
 				}
 				fmt.Fprintln(os.Stderr, problem, "Connection unchanged.")
@@ -539,7 +567,7 @@ Append S for system objects, + for details, x for one expanded result
 			if len(refs) > 0 {
 				expanded, err := vars.expand(part, refs)
 				if err != nil {
-					if !interactive || inFile {
+					if !interactive || included {
 						return err
 					}
 					fmt.Fprintln(os.Stderr, "Refused.", err)
@@ -618,7 +646,7 @@ Append S for system objects, + for details, x for one expanded result
 				}
 			}
 			if problem != nil {
-				if !interactive || inFile {
+				if !interactive || included {
 					return problem
 				}
 				fmt.Fprintln(os.Stderr, "Refused.", problem)
@@ -641,7 +669,7 @@ Append S for system objects, + for details, x for one expanded result
 			fmt.Fprintln(os.Stderr, "Refused. Use ROLLBACK; first.")
 			continue
 		case !describe && command == "COMMIT":
-			if inFile || scripts.scripted && !interactive {
+			if included || scripts.scripted && !interactive && !commandMode {
 				failed = true
 				fmt.Fprintln(os.Stderr, "Refused. Cannot confirm a script commit.")
 				continue
@@ -666,23 +694,35 @@ Append S for system objects, + for details, x for one expanded result
 			// Let the editor display the input prompt after entering raw mode.
 			prompt := ""
 			challenge := "Type " + code + " to commit: "
-			if terminalInput {
+			confirm := read
+			var tty *os.File
+			if stdinSQL && !interactive {
+				// A terminal supplying SQL cannot also supply confirmation.
+				if !terminalInput {
+					tty, _ = os.Open("/dev/tty")
+				}
+				if tty == nil {
+					failed = true
+					fmt.Fprintln(os.Stderr, "Commit cancelled. No separate terminal available.")
+					continue
+				}
+				confirm = func(string) (string, error) { return bufio.NewReader(tty).ReadString('\n') }
+			} else if terminalInput {
 				challenge = "Commit code: " + code + "\n"
 				prompt = "Type the code to commit: "
 			}
 			if _, err := fmt.Fprint(os.Stderr, challenge); err != nil {
+				if tty != nil {
+					tty.Close()
+				}
 				return err
 			}
-			answer, e := read(prompt)
+			answer, e := confirm(prompt)
+			if tty != nil {
+				tty.Close()
+			}
 			if e != nil || strings.TrimSpace(answer) != code {
 				failed = true
-				if !terminalInput {
-					var reply scanner
-					_, end := reply.scanLine(answer, true, nil)
-					if _, connect := connectCommand(answer[end:]); connect {
-						return errors.New("Commit cancelled. Database switch read as confirmation.")
-					}
-				}
 				fmt.Fprintln(os.Stderr, "Commit cancelled.")
 				continue
 			}

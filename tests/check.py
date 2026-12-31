@@ -7,6 +7,11 @@ import signal
 import subprocess as sp
 import tempfile
 from pathlib import Path
+from confirmation import session_with_terminal
+
+# Scripts should see no controlling terminal unless a test provides one.
+if os.getsid(0) != os.getpid():
+    os.setsid()
 
 root = Path(os.environ["PGHOST"])
 if (not __debug__ or not root.is_absolute() or not (root / "data/postmaster.pid").is_file()
@@ -154,7 +159,6 @@ SELECT 40
 \warn warning
 \copy checks FROM rows
 COMMIT;
-wrong
 ROLLBACK;
 \o
 BEGIN;
@@ -165,19 +169,18 @@ ROLLBACK;
         assert (root / "query.sql").read_text() == "SELECT 40\n + 2\n"
         assert (root / "results").read_text() == "42\nend\n"
         assert "warning" in result.stderr and "COPY 2" in result.stderr, result
-        assert re.search(r"Type [0-9a-f]{8} to commit:", result.stderr), result
+        assert "No separate terminal" in result.stderr, result
 
         result = sp.run([binary], cwd=directory, text=True, capture_output=True, timeout=10,
                         input=r"""BEGIN;
 \o formatted
 SELECT 17 AS answer;
 COMMIT;
-wrong
 SELECT 1/0;
 ROLLBACK;
 """)
         assert result.returncode and "division by zero" in result.stderr, result
-        assert "to commit:" in result.stderr and "to commit:" not in result.stdout, result
+        assert "Commit cancelled" in result.stderr and "Commit" not in result.stdout, result
         assert (root / "formatted").read_text() == "answer\n17\nSELECT 1\nROLLBACK\n"
         result = run("SELECT 1\n\\w rows\n\\r\n")
         assert result.returncode and "Refused" in result.stderr, result
@@ -514,7 +517,6 @@ COMMIT AND CHAIN \gx
 COMMIT \gdesc
 SELECT count(*) FROM checks;
 COMMIT \g
-cancel
 ROLLBACK;
 """)
     assert result.returncode and result.stdout == "1\n", result
@@ -860,7 +862,7 @@ def check(binary):
         assert "no transaction in progress" not in out.lower()
 
     insert = "INSERT INTO checks VALUES (42);"
-    with sp.Popen([binary], stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.STDOUT) as p:
+    with session_with_terminal(binary) as p:
         assert "[LOCKED]" in read_until(p, b"> ")
         for sql in [insert, "ROLLBACK;", "BEGIN; " + insert, "SELECT 1;", "COMMIT;"]:
             send(sql, "LOCKED", "Refused")
@@ -893,13 +895,15 @@ def check(binary):
         assert query("SELECT id FROM users") == "1"
         assert query("SELECT count(*) FROM checks") == "0"
 
-        # In a multiline paste the next line answers the commit challenge.
+        # A cancelled commit leaves the next SQL line available.
         send("BEGIN;")
         send(insert, expected="INSERT 0 1")
-        send("COMMIT;\nDELETE FROM users;", expected="cancelled")
-        send("ROLLBACK;", "LOCKED")
-        assert query("SELECT id FROM users") == "1"
-        assert query("SELECT count(*) FROM checks") == "0"
+        p.stdin.write(b"COMMIT;\nROLLBACK;\n")
+        p.stdin.flush()
+        read_until(p, b"to commit: ")
+        p.confirm(b"no")
+        assert "cancelled" in read_until(p, b"[LOCKED]> ")
+        assert query("TABLE checks") == ""
 
         # These commands require external providers. Check that the server,
         # rather than the client guard, reports the missing dependency.
@@ -938,17 +942,23 @@ def check(binary):
         p.stdin.write(b"COMMIT;\n")
         p.stdin.flush()
         code = re.search(r"Type ([a-f0-9]{8}) to commit", read_until(p, b"to commit: "))[1]
-        send(code, "LOCKED", "duplicate key")
+        p.confirm(code.encode())
+        assert "duplicate key" in read_until(p, b"[LOCKED]> ")
         send(insert, "LOCKED", "Refused")
         assert query("TABLE checks") == ""
         send("BEGIN;")
         send(insert)
-        send("COMMIT;\nno", expected="cancelled")
+        p.stdin.write(b"COMMIT;\n")
+        p.stdin.flush()
+        read_until(p, b"to commit: ")
+        p.confirm(b"no")
+        assert "cancelled" in read_until(p, b"[TX]> ")
         assert query("SELECT count(*) FROM checks") == "0"
         p.stdin.write(b"COMMIT;\n")
         p.stdin.flush()
         code = re.search(r"Type ([a-f0-9]{8}) to commit", read_until(p, b"to commit: "))[1]
-        send(code, "LOCKED", "COMMIT")
+        p.confirm(code.encode())
+        assert "COMMIT" in read_until(p, b"[LOCKED]> ")
         send("DELETE FROM checks;", "LOCKED", "Refused")
         send("BEGIN;")
         send("DELETE FROM checks;", expected="DELETE 1")
@@ -961,6 +971,81 @@ def check(binary):
         env=dict(os.environ, PGOPTIONS="-c lock_timeout=123ms"))
     assert "123ms" in strict, strict
     print(binary.name, "passed")
+
+
+def check_file_actions(binary):
+    log = root / "log"
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        work = Path(directory)
+
+        def run(args, sql="", reference=False):
+            client = ["psql", "-X"] if reference else [binary]
+            return sp.run([*client, "-qAt", *args], input=sql, cwd=work, timeout=8,
+                          capture_output=True, text=True, start_new_session=True)
+
+        def compare(args, sql=""):
+            expected = run(args, sql, True)
+            assert (expected.returncode, expected.stderr) == (0, ""), expected
+            result = run(args, sql)
+            assert (result.returncode, result.stderr, result.stdout) == (0, "", expected.stdout), result
+
+        script = """-- ignored ;
+BEGIN;
+/* outer /* ; */ comment */
+SELECT current_database(),
+       $tag$one;
+COMMIT;
+two$tag$, 'a;''b'; -- ;
+ROLLBACK;"""
+        path = work / "script name.sql"
+        path.write_text(script)
+        for args in [[], ["-f", "-"], ["--file=-"], ["-f", path], ["--file=" + str(path)]]:
+            compare(args, script)
+
+        # A temporary table also catches a silent reconnect between actions.
+        (work / "first.sql").write_text("CREATE TEMP TABLE ordered(i int);\nINSERT INTO ordered VALUES(1);")
+        (work / "next.sql").write_text("INSERT INTO ordered SELECT max(i)+1 FROM ordered;")
+        compare(["-cBEGIN", "--file=first.sql", "-fnext.sql", "--command=TABLE ordered",
+                 "-f", "-", "--file", "next.sql", "-c", "SELECT sum(i) FROM ordered", "-cROLLBACK"],
+                "INSERT INTO ordered VALUES (42);")
+        (work / "folder").mkdir()
+        (work / "folder/top.sql").write_text("\\ir nested.sql\n")
+        (work / "folder/nested.sql").write_text("SELECT 123;")
+        compare(["-c", "BEGIN", "-f", "folder/top.sql", "-c", "ROLLBACK"])
+
+        for value in ["O'Brien", 'a"b', "COMMIT;", "a'; END; --", "x\ny", "a=b", ":v", "é;π"]:
+            path.write_text("""SELECT :'v', :"v" FROM (SELECT 1 AS :"v") t;""")
+            for flag in ["-v", "--set"]:
+                compare([flag, "v=" + value, "-c", "BEGIN", "-f", path, "-c", "ROLLBACK"])
+
+        for tail in ["SELECT 1", "SELECT '", 'SELECT "x', "SELECT $x$;", "/* open", "\\if true",
+                     "\\restrict key", "SELECT 1\n\\bind", "SELECT :v;", "SELECT :'v';", 'SELECT :"v";']:
+            path.write_text(tail)
+            for source in [path, "-"]:
+                result = run(["-v", "v=COMMIT;", "-v", "v", "-cBEGIN", "-f", source,
+                              "-c", "SELECT 999", "-cROLLBACK"], tail)
+                assert result.returncode and result.stderr and not result.stdout, (tail, result)
+
+        for source in ["missing.sql", "folder", "/dev/null", ""]:
+            result = run(["-cBEGIN", "-f", source, "-c", "SELECT 999", "-cROLLBACK"])
+            assert result.returncode == 1 and result.stderr and not result.stdout, result
+
+        setup = "BEGIN;\nSET LOCAL log_statement = 'all';\nINSERT INTO checks VALUES (52);\n"
+        after = "ROLLBACK;\nBEGIN;\nSELECT count(*) FROM checks;\nROLLBACK;"
+        for args, sql in [
+            ([], setup + "COMMIT;\n" + after),
+            (["-f", "-"], setup + "COMMIT;\n" + after),
+            (["-f", path, "-cCOMMIT", "-f-"], after),
+            (["-f", path, "-f-", "-cROLLBACK"], "COMMIT;\nSELECT 0;"),
+        ]:
+            path.write_text(setup)
+            start = log.stat().st_size
+            result = run(args, sql)
+            statements = log.read_bytes()[start:]
+            assert result.returncode == 1 and result.stdout == "0\n", result
+            assert "No separate terminal" in result.stderr, result
+            assert b"ROLLBACK" in statements and b"COMMIT" not in statements, statements
+            assert query("TABLE checks") == ""
 
 
 def check_commands(binary):
@@ -1010,7 +1095,7 @@ def check_transaction_safety(binary):
         assert result.returncode == int(bool(error)), (script, args, result)
         assert result.stdout == rows, (script, args, result)
         assert (error in result.stderr if error else not result.stderr), (script, args, result)
-        assert ("to commit:" in result.stderr) == (error == "Commit cancelled"), result
+        assert "to commit:" not in result.stderr, result
 
     write = "UPDATE safety_row SET i = nextval('safety_probe');"
     change = "UPDATE safety_row SET i = 2;"
@@ -1033,8 +1118,8 @@ def check_transaction_safety(binary):
         for command in ["COMMIT", "ROLLBACK TO s", "BEGIN", write[:-1]]:
             check(f"BEGIN;\n{change}\nSAVEPOINT s;\nSELECT 1/0;\n{command}{terminator}\n"
                   f"ROLLBACK;\nBEGIN;\n{observe}\nROLLBACK;\n", "1\n", "Refused. Use ROLLBACK")
-        for answer in ["wrong", "", write, r"SELECT '\c space db';", r"/* \connect space db */"]:
-            check(f"BEGIN;\n{change}\nCOMMIT{terminator}\n{answer}\n{observe}\nROLLBACK;\n",
+        for following in ["", "-- comment", r"/* \connect space db */", "SAVEPOINT after_cancel;"]:
+            check(f"BEGIN;\n{change}\nCOMMIT{terminator}\n{following}\n{observe}\nROLLBACK;\n",
                   "2\n", "Commit cancelled")
 
     # A rejected batch must not execute even its first statement.
@@ -1106,7 +1191,7 @@ def check_exit_status(binary):
         ("BEGIN;\nSELECT 1/0;\nROLLBACK;", 1),
         ("DELETE FROM users;", 1),
         ("BEGIN;\nSELECT 'unfinished", 1),
-        ("BEGIN;\n/* guard */ COMMIT; -- challenge\nno\nROLLBACK;", 1),
+        ("BEGIN;\n/* guard */ COMMIT; -- challenge\nROLLBACK;", 1),
         ("BEGIN;\nCOPY users TO STDOUT;\nROLLBACK;", 1),
     ]:
         result = sp.run([binary], input=sql, text=True, capture_output=True, timeout=10)
@@ -1197,6 +1282,7 @@ for binary in clients:
     check_switch(binary)
     check_interactive(binary)
     check(binary)
+    check_file_actions(binary)
     check_commands(binary)
     check_exit_status(binary)
     check_transaction_safety(binary)

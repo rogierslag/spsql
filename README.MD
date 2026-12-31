@@ -118,7 +118,7 @@ ROLLBACK;
 
 Put each script command on its own line with an empty query buffer. Finish each statement, binding, conditional and restricted section in the same file. Included files share the connection, transaction and variables. Unlike psql, spsql stops the whole session on the first failure in an included file. It refuses database switches, prompts, quit commands and commits from these files. At the terminal you can review the changes and commit after the file finishes.
 
-Both clients refuse `COMMIT` when reading SQL from a redirected regular file or after a pipe uses an include, conditional or restriction command. A following `ROLLBACK` remains available to the outer script. Plain pipes without these commands still use the next line for commit confirmation.
+Both clients refuse `COMMIT` in includes and after a script uses an include, conditional or restriction command. You can still review the transaction and use a separate `-c COMMIT` after the file finishes.
 
 ### Execute or describe a query
 
@@ -297,6 +297,21 @@ WHERE id = 42;
 - Both clients stream tab-separated rows in PostgreSQL text format, escaping control characters. Memory use depends on the size of individual rows. A later error can invalidate results already displayed.
 - With piped or redirected input, the clients normally keep processing so you can roll back. Failed database switches and variable errors stop the script. They exit with status 1 if any statement failed, was refused, a commit was cancelled or input ended mid-statement. Interactive SQL errors return you to the prompt. Script structure errors and failures in included files end the session.
 
+### Run a script
+
+These commands work with psql and either spsql binary. Each prints the database name once.
+
+```sh
+printf '%s\n' 'BEGIN;' 'SELECT current_database();' 'ROLLBACK;' > check.sql
+./bin/spsql-go -qAt -f check.sql
+./bin/spsql-rust -qAt < check.sql
+cat check.sql | ./bin/spsql-go -qAt --file=-
+```
+
+Mix `-c` and `-f` in execution order on one connection. For example, if `report.sql` contains only `SELECT current_database();`, use `./bin/spsql-rust -qAt -c BEGIN -f report.sql -c ROLLBACK`. Use regular files and finish each statement in its own file. A missing file stops execution when the client reaches it. Database switches, prompts and quit commands are unavailable with `-f`.
+
+If a pipe, redirection or any `-f -` supplies SQL, the client asks for the random code on stderr and reads it from `/dev/tty`. Without a separate terminal it cancels the commit. The next line is still SQL, so a following `ROLLBACK;` works. With named files and `-c` alone, stdin is available for confirmation.
+
 ### Run a query with `-c`
 
 A single `psql -c 'SELECT current_user'` works without an explicit transaction. With either spsql client, pass `BEGIN`, the query and `ROLLBACK` separately.
@@ -307,7 +322,7 @@ A single `psql -c 'SELECT current_user'` works without an explicit transaction. 
 
 Each `-c` or `--command` takes one SQL statement. The final semicolon is optional. Both clients run the arguments in order on one connection. Putting `BEGIN; SELECT current_user; ROLLBACK;` in a single argument fails.
 
-Use `-c COMMIT` to keep changes. The client reads only the confirmation code from stdin. A wrong code or EOF cancels the commit. Later arguments can still roll back the transaction. Both clients exit with status 1 if a command failed, was refused or a commit was cancelled, even if a later rollback succeeds. Leaving a transaction open also gives exit status 1.
+Use `-c COMMIT` to keep changes. With only `-c` arguments, the client reads the confirmation code from stdin. A wrong code or EOF cancels the commit. Later arguments can still roll back the transaction. Both clients exit with status 1 if a command failed, was refused or a commit was cancelled, even if a later rollback succeeds. Leaving a transaction open also gives exit status 1.
 
 ### Piped queries
 

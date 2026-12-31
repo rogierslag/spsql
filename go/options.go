@@ -12,6 +12,11 @@ import (
 	"github.com/spf13/pflag"
 )
 
+type action struct {
+	value string
+	file  bool
+}
+
 type outputOptions struct {
 	file                          *os.File
 	title                         string
@@ -22,14 +27,21 @@ type outputOptions struct {
 	hideLimits, expanded, timing  bool
 }
 
-func (output *outputOptions) connectionArgs(args []string, commands *[]string, vars variables) (string, error) {
+func (output *outputOptions) connectionArgs(args []string, actions *[]action, vars variables) (string, error) {
 	flags := pflag.NewFlagSet("spsql-go", pflag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Usage: spsql-go [-v NAME=VALUE]... [-c SQL]... [-qAt] [-F SEP] [-h HOST] [-p PORT] [-U USER] [-d DBNAME] [DBNAME [USER]]")
+		fmt.Fprintln(os.Stderr, "Usage: spsql-go [-v NAME=VALUE]... [-c SQL | -f FILE]... [-qAt] [-F SEP] [-h HOST] [-p PORT] [-U USER] [-d DBNAME] [DBNAME [USER]]")
 	}
 	assignments := flags.StringArrayP("set", "v", nil, "set a user variable")
-	flags.StringArrayVarP(commands, "command", "c", nil, "execute one SQL statement (repeatable)")
+	flags.FuncP("command", "c", "execute one SQL statement", func(value string) error {
+		*actions = append(*actions, action{value: value})
+		return nil
+	})
+	flags.FuncP("file", "f", "read a script (- for stdin)", func(value string) error {
+		*actions = append(*actions, action{value: value, file: true})
+		return nil
+	})
 	flags.StringP("host", "h", "", "host or socket directory")
 	flags.StringP("port", "p", "", "server port")
 	flags.StringP("username", "U", "", "database user")

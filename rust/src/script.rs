@@ -29,6 +29,7 @@ pub struct Scripts {
     branches: Vec<Branch>,
     pub key: String,
     pub scripted: bool,
+    pub top_file: bool,
     pub skipped: Scanner,
 }
 
@@ -53,6 +54,9 @@ impl Scripts {
         if relative && let Some(parent) = self.files.last() {
             path = parent.path.with_file_name(path);
         }
+        self.push(path)
+    }
+    pub fn push(&mut self, path: PathBuf) -> Result<()> {
         let file = files::open_input(&path)?;
         let info = file.metadata()?;
         let id = (info.dev(), info.ino());
@@ -68,6 +72,9 @@ impl Scripts {
         Ok(())
     }
 
+    pub fn included(&self) -> bool {
+        self.files.len() > usize::from(self.top_file)
+    }
     pub fn in_file(&self) -> bool {
         !self.files.is_empty()
     }
@@ -77,6 +84,9 @@ impl Scripts {
         if self.files.last_mut().unwrap().reader.read_line(&mut line)? == 0 {
             self.finish()?;
             self.branches = self.files.pop().unwrap().parent;
+            if self.files.is_empty() {
+                self.top_file = false;
+            }
             return Ok(None);
         }
         if line.ends_with('\n') {

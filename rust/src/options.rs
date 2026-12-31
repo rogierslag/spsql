@@ -22,11 +22,16 @@ pub struct Output {
     pub separator: String,
 }
 
+pub enum Action {
+    Command(String),
+    File(String),
+}
+
 pub struct Invocation {
     pub settings: Settings,
     pub output: Output,
     pub vars: crate::variables::Variables,
-    pub commands: Vec<String>,
+    pub actions: Vec<Action>,
 }
 
 pub fn parse() -> Result<Option<Invocation>, String> {
@@ -38,6 +43,7 @@ pub fn parse() -> Result<Option<Invocation>, String> {
             "execute one SQL statement (repeatable)",
             "SQL",
         )
+        .optmulti("f", "file", "read a script (- for stdin)", "FILE")
         .optmulti("v", "set", "set a user variable", "NAME=VALUE")
         .optmulti("h", "host", "host or socket directory", "HOST")
         .optmulti("p", "port", "server port", "PORT")
@@ -91,7 +97,18 @@ pub fn parse() -> Result<Option<Invocation>, String> {
         port,
     };
     let unaligned = m.opt_present("no-align");
-    let commands = m.opt_strs("command");
+    let mut ordered: Vec<_> = m
+        .opt_strs_pos("command")
+        .into_iter()
+        .map(|(i, s)| (i, Action::Command(s)))
+        .chain(
+            m.opt_strs_pos("file")
+                .into_iter()
+                .map(|(i, s)| (i, Action::File(s))),
+        )
+        .collect();
+    ordered.sort_by_key(|(i, _)| *i);
+    let actions: Vec<_> = ordered.into_iter().map(|(_, a)| a).collect();
     let quiet = m.opt_present("quiet");
     let output = Output {
         file: None,
@@ -102,7 +119,7 @@ pub fn parse() -> Result<Option<Invocation>, String> {
         quiet,
         expanded: false,
         timing: false,
-        hide_limits: quiet || !commands.is_empty(),
+        hide_limits: quiet || !actions.is_empty(),
         tuples: m.opt_present("tuples-only"),
         unaligned,
         raw: unaligned && !io::stdout().is_terminal(),
@@ -114,7 +131,7 @@ pub fn parse() -> Result<Option<Invocation>, String> {
     Ok(Some(Invocation {
         settings,
         output,
-        commands,
+        actions,
         vars: crate::variables::assignments(m.opt_strs("set"))?,
     }))
 }

@@ -24,6 +24,7 @@ type scriptInput struct {
 	branches []branch
 	key      string
 	scripted bool
+	topFile  bool
 	skipped  scanner
 }
 
@@ -39,6 +40,10 @@ func (s *scriptInput) include(arg string, relative bool) error {
 		dir, _ := filepath.Split(s.files[len(s.files)-1].path)
 		path = dir + path
 	}
+	return s.push(path)
+}
+
+func (s *scriptInput) push(path string) error {
 	f, err := openInput(path)
 	if err != nil {
 		return err

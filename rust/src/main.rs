@@ -14,8 +14,8 @@ mod db;
 use rustyline::{DefaultEditor, error::ReadlineError};
 use std::{
     fs::File,
+    io::BufRead,
     io::{self, IsTerminal, Read, Write},
-    os::fd::AsFd,
 };
 fn connect_command(line: &str) -> Option<&str> {
     let line = line.trim();
@@ -36,8 +36,8 @@ fn read(editor: &mut DefaultEditor, prompt: &str) -> Result<Option<String>, Read
             Err(e) => Err(e),
         };
     }
-    print!("{prompt}");
-    io::stdout().flush()?;
+    eprint!("{prompt}");
+    io::stderr().flush()?;
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
     Ok((!line.is_empty()).then(|| line.strip_suffix('\n').unwrap_or(&line).to_owned()))
@@ -61,7 +61,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let Some(options::Invocation {
         mut settings,
         output,
-        commands,
+        actions,
         mut vars,
     }) = options::parse()?
     else {
@@ -70,42 +70,73 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut editor = DefaultEditor::new()?;
     let quiet = output.quiet;
     let mut db = db::Connection::open(settings.resolve(None)?, output)?;
-    let command_mode = !commands.is_empty();
-    let mut commands = commands.into_iter();
-    let interactive = !command_mode && io::stdin().is_terminal();
-    if !quiet && !command_mode {
-        println!("Use BEGIN; to start, end SQL statements with ; and quit with \\q.");
+    use options::Action;
+    let batch = !actions.is_empty();
+    let stdin_sql = !batch
+        || actions
+            .iter()
+            .any(|a| matches!(a, Action::File(path) if path == "-"));
+    let mut reading_stdin = !batch;
+    let mut actions = actions.into_iter();
+    let interactive = !batch && io::stdin().is_terminal();
+    if !quiet && !batch {
+        eprintln!("Use BEGIN; to start, end SQL statements with ; and quit with \\q.");
     }
     let mut scanner = Scanner::default();
     let mut pending = String::new();
     let mut bindings = bind::Bindings::default();
     let mut scripts = script::Scripts::default();
-    if !command_mode && !interactive {
-        let stdin = File::from(io::stdin().as_fd().try_clone_to_owned()?);
-        scripts.scripted = stdin.metadata()?.is_file();
-    }
     let mut had_failure = false;
     loop {
-        let in_file = scripts.in_file();
+        let included = scripts.included();
+        let mut command_mode = false;
         if std::mem::take(&mut db.failed) {
-            if in_file {
+            if included {
                 return Err("included script failed".into());
             }
             had_failure = true;
         }
-        let interactive = interactive && !in_file;
+        let interactive = interactive && !included;
         let state = db.state();
-        let line = if in_file {
+        let line = if scripts.in_file() {
             let Some(line) = scripts.read()? else {
                 if !pending.is_empty() || bindings.pending.is_some() {
-                    return Err("incomplete included script".into());
+                    return Err("incomplete script".into());
                 }
                 continue;
             };
             line
-        } else if command_mode {
-            let Some(sql) = commands.next() else { break };
-            sql
+        } else if !reading_stdin {
+            match actions.next() {
+                None => break,
+                Some(Action::Command(sql)) => {
+                    command_mode = true;
+                    sql
+                }
+                Some(Action::File(path)) => {
+                    if path == "-" {
+                        reading_stdin = true
+                    } else {
+                        scripts.push(path.into())?;
+                        scripts.top_file = true;
+                    }
+                    continue;
+                }
+            }
+        } else if batch {
+            let mut line = String::new();
+            if io::stdin().read_line(&mut line)? == 0 {
+                scripts.finish()?;
+                if !pending.is_empty() || bindings.pending.is_some() {
+                    return Err("incomplete stdin script".into());
+                }
+                reading_stdin = false;
+                continue;
+            }
+            if line.ends_with('\n') {
+                line.pop();
+            }
+            line
         } else {
             let prompt = if quiet && !io::stdin().is_terminal() {
                 String::new()
@@ -159,8 +190,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             {
                 continue;
             }
-            if in_file && matches!(cmd, r"\c" | r"\connect" | r"\prompt" | r"\quit" | r"\q") {
-                return Err("command unavailable in included scripts".into());
+            if (included || batch)
+                && matches!(cmd, r"\c" | r"\connect" | r"\prompt" | r"\quit" | r"\q")
+            {
+                return Err("command unavailable in script files".into());
             }
         }
         if let Some(bound) = bindings.pending.take() {
@@ -482,7 +515,7 @@ Append S for system objects, + for details, x for one expanded result
                 eprintln!("Refused. Use ROLLBACK; first.")
             }
             ("TX", "COMMIT") if !describe => {
-                if in_file || scripts.scripted && !interactive {
+                if included || scripts.scripted && !interactive && !command_mode {
                     db.failed = true;
                     eprintln!("Refused. Cannot confirm a script commit.");
                     continue;
@@ -492,30 +525,36 @@ Append S for system objects, + for details, x for one expanded result
                 File::open("/dev/urandom")?.read_exact(&mut bytes)?;
                 let code = format!("{:08x}", u32::from_be_bytes(bytes));
                 // Let the editor display the input prompt after entering raw mode.
-                let prompt = if io::stdin().is_terminal() {
-                    writeln!(io::stderr(), "Commit code: {code}")?;
-                    "Type the code to commit: "
-                } else {
+                let answer = if stdin_sql && !interactive {
+                    let Some(tty) = (!io::stdin().is_terminal())
+                        .then(|| File::open("/dev/tty").ok())
+                        .flatten()
+                    else {
+                        db.failed = true;
+                        eprintln!("Commit cancelled. No separate terminal available.");
+                        continue;
+                    };
                     write!(io::stderr(), "Type {code} to commit: ")?;
-                    ""
-                };
-                let answer = match read(&mut editor, prompt) {
-                    Err(ReadlineError::Interrupted) => None,
-                    other => other?,
+                    let mut line = String::new();
+                    io::BufReader::new(tty).read_line(&mut line)?;
+                    Some(line)
+                } else {
+                    let prompt = if io::stdin().is_terminal() {
+                        writeln!(io::stderr(), "Commit code: {code}")?;
+                        "Type the code to commit: "
+                    } else {
+                        write!(io::stderr(), "Type {code} to commit: ")?;
+                        ""
+                    };
+                    match read(&mut editor, prompt) {
+                        Err(ReadlineError::Interrupted) => None,
+                        other => other?,
+                    }
                 };
                 if answer.as_deref().map(str::trim) == Some(&code) {
                     db.execute("COMMIT", &[])?
                 } else {
                     db.failed = true;
-                    if !io::stdin().is_terminal() {
-                        let reply = answer.as_deref().unwrap_or_default();
-                        let (_, end) = Scanner::default().scan_line(reply, true, &mut Vec::new());
-                        if connect_command(&reply[end..]).is_some() {
-                            return Err(
-                                "Commit cancelled. Database switch read as confirmation.".into()
-                            );
-                        }
-                    }
                     eprintln!("Commit cancelled.")
                 }
             }

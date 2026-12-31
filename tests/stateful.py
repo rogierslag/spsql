@@ -7,6 +7,7 @@ import subprocess as sp
 import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from confirmation import session_with_terminal
 
 root = Path(os.environ["PGHOST"])
 if (not __debug__ or not root.is_absolute() or not (root / "data/postmaster.pid").is_file()
@@ -82,7 +83,7 @@ def run(client, observers, seed, trace):
         trace.append(line)
         return send(p, line, suffix)
 
-    with process(client) as p:
+    with session_with_terminal(client) as p:
         prompt(receive(p, b"> "))
         for _ in range(16):
             if state == "LOCKED":
@@ -122,7 +123,8 @@ def run(client, observers, seed, trace):
                 assert code and f"/{databases[db]}\n" in review, review
                 verify()
                 trace.append(f"<{action}>")
-                reply = send(p, code[1] if action == "commit" else "no")
+                p.confirm(code[1].encode() if action == "commit" else b"no")
+                reply = receive(p, b"> ")
                 if action == "commit":
                     assert "COMMIT\n" in reply, reply
                     committed[db], state = pending, "LOCKED"

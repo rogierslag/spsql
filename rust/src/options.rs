@@ -32,6 +32,7 @@ pub struct Invocation {
     pub output: Output,
     pub vars: crate::variables::Variables,
     pub actions: Vec<Action>,
+    pub stop_on_error: bool,
 }
 
 pub fn parse() -> Result<Option<Invocation>, String> {
@@ -128,11 +129,13 @@ pub fn parse() -> Result<Option<Invocation>, String> {
             .pop()
             .unwrap_or_else(|| if unaligned { "|" } else { "\t" }.into()),
     };
+    let (vars, stop_on_error) = crate::variables::assignments(m.opt_strs("set"))?;
     Ok(Some(Invocation {
         settings,
         output,
         actions,
-        vars: crate::variables::assignments(m.opt_strs("set"))?,
+        vars,
+        stop_on_error,
     }))
 }
 

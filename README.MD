@@ -295,7 +295,7 @@ WHERE id = 42;
 - Inside an active transaction you can use ordinary queries, DML, DDL, savepoints, cursors, prepared statements and session settings. The clients keep an explicit list of supported commands. After an SQL error only a full `ROLLBACK;` is accepted.
 - The scanner requires `client_encoding=UTF8` and `standard_conforming_strings=on`. Changing either to an unsupported value closes the session. Use dollar quotes around procedural bodies containing semicolons.
 - Both clients stream tab-separated rows in PostgreSQL text format, escaping control characters. Memory use depends on the size of individual rows. A later error can invalidate results already displayed.
-- With piped or redirected input, the clients normally keep processing so you can roll back. Failed database switches and variable errors stop the script. They exit with status 1 if any statement failed, was refused, a commit was cancelled or input ended mid-statement. Interactive SQL errors return you to the prompt. Script structure errors and failures in included files end the session.
+- With piped or redirected input, the clients normally keep processing so you can roll back. Failed database switches and variable errors stop the script. By default they exit with status 1 if a statement failed, a statement was refused, a commit was cancelled or input ended mid-statement. Interactive SQL errors return you to the prompt. Script structure errors and failures in included files end the session.
 
 ### Run a script
 
@@ -322,7 +322,20 @@ A single `psql -c 'SELECT current_user'` works without an explicit transaction. 
 
 Each `-c` or `--command` takes one SQL statement. The final semicolon is optional. Both clients run the arguments in order on one connection. Putting `BEGIN; SELECT current_user; ROLLBACK;` in a single argument fails.
 
-Use `-c COMMIT` to keep changes. With only `-c` arguments, the client reads the confirmation code from stdin. A wrong code or EOF cancels the commit. Later arguments can still roll back the transaction. Both clients exit with status 1 if a command failed, was refused or a commit was cancelled, even if a later rollback succeeds. Leaving a transaction open also gives exit status 1.
+Use `-c COMMIT` to keep changes. With only `-c` arguments, the client reads the confirmation code from stdin. A wrong code or EOF cancels the commit. By default later arguments can still roll back the transaction. Both clients exit with status 1 if a command failed, was refused or a commit was cancelled, even if a later rollback succeeds. Leaving a transaction open also gives exit status 1.
+
+### Stop a script on the first error
+
+Use `./bin/spsql-go -v ON_ERROR_STOP=on -qAt -f check.sql` to skip the rest of the script and all later arguments after a SQL error, refusal or cancelled commit. PostgreSQL discards any open transaction on disconnect. Use `--set=ON_ERROR_STOP=off` to continue so that a later `ROLLBACK` can run. The last assignment wins. This setting is available only on the command line.
+
+| Exit status | What happened |
+| --- | --- |
+| 0 | All requests succeeded and the transaction is closed. |
+| 1 | A request failed with the default settings, a `-c` command failed, input was invalid or incomplete, a file could not be opened or the transaction was left open. |
+| 2 | The initial database connection failed. |
+| 3 | `ON_ERROR_STOP` stopped a file or stdin script after a SQL error, refusal or cancelled commit. |
+
+Unlike psql, spsql remembers an earlier failure even when a later rollback succeeds. Check the exit status before using the output. A query may already have printed rows when it fails.
 
 ### Piped queries
 
@@ -338,7 +351,7 @@ Ending a pipe with an open transaction returns status 1, even if every query suc
 
 - SQL `COPY`, shell escapes, two-phase commits and transaction aliases such as `END` remain disabled.
 - The transaction guard does not validate `WHERE` clauses or replace database privileges. Sequence increments and external effects from functions can survive rollback.
-- The supported options cover common invocations. See [issue #2](https://github.com/rogierslag/spsql/issues/2) for remaining compatibility work, including `-f` and additional psql metacommands.
+- The supported options cover common invocations. See [issue #2](https://github.com/rogierslag/spsql/issues/2) for remaining compatibility work, including additional psql metacommands.
 
 ## Security checks
 

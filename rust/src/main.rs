@@ -52,16 +52,18 @@ JOIN (VALUES ('lock_timeout', 5000),
 USING (name)";
 
 fn main() {
-    if let Err(e) = run() {
+    let mut status = 1;
+    if let Err(e) = run(&mut status) {
         eprintln!("{}", e);
-        std::process::exit(1)
+        std::process::exit(status)
     }
 }
-fn run() -> Result<(), Box<dyn std::error::Error>> {
+fn run(status: &mut i32) -> Result<(), Box<dyn std::error::Error>> {
     let Some(options::Invocation {
         mut settings,
         output,
         actions,
+        stop_on_error,
         mut vars,
     }) = options::parse()?
     else {
@@ -69,7 +71,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut editor = DefaultEditor::new()?;
     let quiet = output.quiet;
-    let mut db = db::Connection::open(settings.resolve(None)?, output)?;
+    let config = settings.resolve(None)?;
+    let mut db = db::Connection::open(config, output).inspect_err(|_| *status = 2)?;
     use options::Action;
     let batch = !actions.is_empty();
     let stdin_sql = !batch
@@ -87,15 +90,23 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut bindings = bind::Bindings::default();
     let mut scripts = script::Scripts::default();
     let mut had_failure = false;
+    let mut command_mode = false;
     loop {
         let included = scripts.included();
-        let mut command_mode = false;
         if std::mem::take(&mut db.failed) {
+            if stop_on_error && !interactive {
+                if command_mode {
+                    return Err("command stopped by ON_ERROR_STOP".into());
+                }
+                *status = 3;
+                return Err("script stopped by ON_ERROR_STOP".into());
+            }
             if included {
                 return Err("included script failed".into());
             }
             had_failure = true;
         }
+        command_mode = false;
         let interactive = interactive && !included;
         let state = db.state();
         let line = if scripts.in_file() {

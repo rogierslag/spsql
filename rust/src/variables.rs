@@ -15,12 +15,21 @@ fn valid_name(name: &str) -> bool {
             .any(|setting| name.eq_ignore_ascii_case(setting))
 }
 
-pub fn assignments(args: Vec<String>) -> Result<Variables, String> {
+pub fn assignments(args: Vec<String>) -> Result<(Variables, bool), String> {
+    let mut stop_on_error = false;
     let mut vars = Variables::new();
     for arg in args {
         let (name, value) = arg
             .split_once('=')
             .map_or((arg.as_str(), None), |(n, v)| (n, Some(v)));
+        if name == "ON_ERROR_STOP" {
+            stop_on_error = value
+                .map(crate::script::boolean)
+                .transpose()
+                .map_err(|e| format!("ON_ERROR_STOP: {e}"))?
+                .unwrap_or(false);
+            continue;
+        }
         if !valid_name(name) {
             return Err(INVALID.into());
         }
@@ -30,7 +39,7 @@ pub fn assignments(args: Vec<String>) -> Result<Variables, String> {
             vars.remove(name);
         }
     }
-    Ok(vars)
+    Ok((vars, stop_on_error))
 }
 
 pub fn command(

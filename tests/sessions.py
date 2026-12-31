@@ -10,6 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from confirmation import session_with_terminal
 from threading import Event
 
 root = Path(os.environ["PGHOST"])
@@ -36,14 +37,9 @@ def read_until(fd, marker):
 
 @contextmanager
 def session(binary, **settings):
-    with sp.Popen([binary], stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.STDOUT,
-                  env=dict(os.environ, **settings)) as p:
-        try:
-            read_until(p.stdout.fileno(), b"[LOCKED]>")
-            yield p
-        finally:
-            if p.poll() is None:
-                p.kill()
+    with session_with_terminal(binary, env=dict(os.environ, **settings)) as p:
+        read_until(p.stdout.fileno(), b"[LOCKED]>")
+        yield p
 
 
 def send(p, sql, marker=b"[TX]>"):
@@ -125,8 +121,7 @@ def interrupted_commit(binary):
         pid = int(re.search(rb"\n(\d+)\nINSERT 0 1", row)[1])
         prompt = send(p, "COMMIT;", b"to commit: ")
         code = re.search(rb"Type ([a-f0-9]{8}) to commit", prompt)[1]
-        p.stdin.write(code + b"\n")
-        p.stdin.flush()
+        p.confirm(code)
         deadline = time.monotonic() + 4
         while not query(f"SELECT 1 FROM pg_locks WHERE pid={pid} AND locktype='advisory' AND NOT granted"):
             assert time.monotonic() < deadline, "COMMIT did not reach the trigger"
@@ -177,7 +172,8 @@ def lost_commit_reply(binary):
                 prompt = send(p, "COMMIT;", b"to commit: ")
                 code = re.search(rb"Type ([a-f0-9]{8}) to commit", prompt)[1]
                 drop.set()
-                out, _ = p.communicate(code + b"\n", timeout=8)
+                p.confirm(code)
+                out, _ = p.communicate(timeout=8)
                 worker.result()
                 assert p.returncode != 0 and b"verify any pending commit" in out.lower(), out
                 assert b"COMMIT" not in out and b"[LOCKED]" not in out, out

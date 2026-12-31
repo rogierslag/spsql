@@ -20,7 +20,7 @@ identity = "BEGIN;\nSELECT 'identity=' || current_database() || '/' || current_u
 
 def invoke(binary, args=(), sql=identity, **env):
     return sp.run([binary, *args], input=sql, text=True, capture_output=True,
-                  env={**os.environ, **env}, timeout=8)
+                  env={**os.environ, **env}, timeout=8, start_new_session=True)
 
 
 class Compatibility(unittest.TestCase):
@@ -288,7 +288,7 @@ passfile={root}/custom passfile
     def test_unsupported_invocations(self):
         for binary in clients:
             for args in [["-c"], ["-f", "/dev/null"], ["--single-transaction"],
-                         ["-c", "BEGIN", "-c", "SELECT 123", "-f", "/dev/null"]]:
+                         ["-c", "BEGIN", "-c", "SELECT 123", "-f"]]:
                 with self.subTest(binary=binary.name, args=args):
                     result = invoke(binary, args)
                     self.assertNotEqual(result.returncode, 0)
@@ -449,7 +449,7 @@ TABLE pending;""", "-qAt")
             with self.subTest(binary=binary.name):
                 result = invoke(binary, ["-qAt"], "BEGIN;\nINSERT INTO checks VALUES (99);\nCOMMIT;\n")
                 self.assertEqual(result.returncode, 1)
-                self.assertRegex(result.stderr, "Type [0-9a-f]{8} to commit")
+                self.assertIn("No separate terminal", result.stderr)
                 self.assertIn("Commit cancelled", result.stderr)
                 self.assertEqual(result.stdout, "")
                 self.assertEqual(sp.check_output(["psql", "-XAtc", "TABLE checks"]), b"")
@@ -512,9 +512,7 @@ SAVEPOINT before_update;
 UPDATE checks SET i=3 WHERE 'private-value' <> '';
 ROLLBACK TO before_update;
 COMMIT;
-no
 COMMIT;
-no
 ROLLBACK;""", SPSQL_ENV="PRODUCTION")
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stdout, "")
@@ -523,14 +521,14 @@ ROLLBACK;""", SPSQL_ENV="PRODUCTION")
                 self.assertEqual(result.stderr.count("INSERT 0 2\n  SAVEPOINT\n  UPDATE 2\n  ROLLBACK"), 2)
                 self.assertNotIn("DELETE", result.stderr)
                 self.assertNotIn("private-value", result.stderr)
-                self.assertLess(result.stderr.index("UPDATE 2"), result.stderr.index("Type "))
+                self.assertLess(result.stderr.index("UPDATE 2"), result.stderr.index("Commit cancelled"))
 
     def test_review_bound_and_environment(self):
         for binary in clients:
             with self.subTest(binary=binary.name):
-                result = invoke(binary, [], "BEGIN;\n" + "SELECT 1;\n" * 23 + "COMMIT;\nno\nROLLBACK;",
+                result = invoke(binary, [], "BEGIN;\n" + "SELECT 1;\n" * 23 + "COMMIT;\nROLLBACK;",
                                 SPSQL_ENV="prod\n\x1b[31m")
-                self.assertIn("[prod\\n", result.stdout)
+                self.assertNotIn("[prod\\n", result.stdout)
                 self.assertIn("Commit on [prod\\n", result.stderr)
                 self.assertNotIn("\x1b", result.stdout + result.stderr)
                 self.assertIn("3 earlier statements omitted", result.stderr)

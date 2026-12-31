@@ -5,6 +5,7 @@ mod local;
 mod options;
 mod pgpass;
 mod scan;
+mod script;
 mod service;
 mod variables;
 mod wire;
@@ -14,6 +15,7 @@ use rustyline::{DefaultEditor, error::ReadlineError};
 use std::{
     fs::File,
     io::{self, IsTerminal, Read, Write},
+    os::fd::AsFd,
 };
 fn connect_command(line: &str) -> Option<&str> {
     let line = line.trim();
@@ -77,9 +79,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut scanner = Scanner::default();
     let mut pending = String::new();
     let mut bindings = bind::Bindings::default();
+    let mut scripts = script::Scripts::default();
+    if !command_mode && !interactive {
+        let stdin = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+        scripts.scripted = stdin.metadata()?.is_file();
+    }
+    let mut had_failure = false;
     loop {
+        let in_file = scripts.in_file();
+        if std::mem::take(&mut db.failed) {
+            if in_file {
+                return Err("included script failed".into());
+            }
+            had_failure = true;
+        }
+        let interactive = interactive && !in_file;
         let state = db.state();
-        let line = if command_mode {
+        let line = if in_file {
+            let Some(line) = scripts.read()? else {
+                if !pending.is_empty() || bindings.pending.is_some() {
+                    return Err("incomplete included script".into());
+                }
+                continue;
+            };
+            line
+        } else if command_mode {
             let Some(sql) = commands.next() else { break };
             sql
         } else {
@@ -107,6 +131,38 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         let command = line.trim();
         let meta = !command_mode && !scanner.open() && command.starts_with('\\');
+        if !scripts.active() {
+            if scripts.skipped.open() || !meta {
+                scripts.skipped.feed(&format!("{line}\n"));
+                continue;
+            }
+            scripts.skipped = Scanner::default();
+        }
+        if meta {
+            let cmd = command.split_whitespace().next().unwrap();
+            let arg = command[cmd.len()..].trim();
+            if !scripts.key.is_empty() {
+                if cmd == r"\unrestrict" && arg == scripts.key {
+                    scripts.key.clear()
+                } else {
+                    db.failed = true;
+                    eprintln!("Refused. Restricted mode.");
+                }
+                continue;
+            }
+            if scripts.control(
+                cmd,
+                arg,
+                &vars,
+                !pending.is_empty() || bindings.pending.is_some(),
+            )? || !scripts.active()
+            {
+                continue;
+            }
+            if in_file && matches!(cmd, r"\c" | r"\connect" | r"\prompt" | r"\quit" | r"\q") {
+                return Err("command unavailable in included scripts".into());
+            }
+        }
         if let Some(bound) = bindings.pending.take() {
             if !interactive && command.split_whitespace().next() == Some(r"\gset") {
                 return Err("gset cannot execute a binding".into());
@@ -241,6 +297,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 \copy table TO file | FROM file  Transfer local files, optionally with CSV HEADER
 \o or \out [file]  Redirect query results or restore stdout
 \w or \write file  Save unfinished SQL
+\i or \include file  Run a file from the working directory
+\ir or \include_relative file  Resolve relative to the including file
+\if boolean | \elif boolean | \else | \endif  Select a branch
+\restrict key | \unrestrict key  Disable or restore backslash commands
 \set name [value] | \unset name  Set or remove a user variable
 \prompt [message] name  Read a variable interactively
 \gset [prefix]  Store one result row in variables
@@ -322,6 +382,13 @@ Append S for system objects, + for details, x for one expanded result
             let before = scanner.clone();
             let mut refs = Vec::new();
             let (mut complete, end) = scanner.scan_line(&input, !command_mode, &mut refs);
+            if end < input.len() && !scripts.key.is_empty() {
+                db.failed = true;
+                eprintln!("Refused. Restricted mode.");
+                pending.clear();
+                scanner = Scanner::default();
+                continue;
+            }
             if refs.is_empty() {
                 pending.push_str(&input[..end]);
             } else {
@@ -414,6 +481,11 @@ Append S for system objects, + for details, x for one expanded result
                 eprintln!("Refused. Use ROLLBACK; first.")
             }
             ("TX", "COMMIT") if !describe => {
+                if in_file || scripts.scripted && !interactive {
+                    db.failed = true;
+                    eprintln!("Refused. Cannot confirm a script commit.");
+                    continue;
+                }
                 db.review()?;
                 let mut bytes = [0u8; 4];
                 File::open("/dev/urandom")?.read_exact(&mut bytes)?;
@@ -450,10 +522,11 @@ Append S for system objects, + for details, x for one expanded result
             }
         }
     }
+    scripts.finish()?;
     if !interactive && db.state() != "LOCKED" {
         return Err("uncommitted transaction at end of input, disconnecting".into());
     }
-    if !interactive && (db.failed || !scanner.empty()) {
+    if !interactive && (had_failure || !scanner.empty()) {
         return Err("input failed or incomplete".into());
     }
     Ok(())

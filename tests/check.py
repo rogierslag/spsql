@@ -149,6 +149,104 @@ ROLLBACK;
             assert p.returncode == 1 and b"Incomplete export" in err and out.endswith(b"42\n"), (binary, p.returncode, out[-50:], err)
 
 
+def check_scripts(binary):
+    log = root / "log"
+
+    def run(script):
+        start = log.stat().st_size
+        result = sp.run([binary, "-qAt"], cwd=work, text=True, capture_output=True,
+                        input="BEGIN;\nSET LOCAL log_statement = 'all';\n" + script, timeout=10)
+        statements = log.read_bytes()[start:]
+        assert b"INSERT INTO checks VALUES (999)" not in statements, statements
+        assert not re.search(rb"execute [^:]+: COMMIT", statements), statements
+        return result, statements
+
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        work = Path(directory)
+        sub = work / "scripts"
+        sub.mkdir()
+        (work / "common.sql").write_text("SELECT 17;\n")
+        (sub / "common.sql").write_text("INSERT INTO checks VALUES (23);")
+        (sub / "run.sql").write_text(r"""\include common.sql
+\if off
+\i missing.sql
+\set enabled false
+\if :missing
+SELECT :'missing';
+\endif
+INSERT INTO checks VALUES (999);
+\elif :enabled
+\if YES
+\include_relative common.sql
+\else
+INSERT INTO checks VALUES (999);
+\endif
+\elif :missing
+INSERT INTO checks VALUES (999);
+\else
+INSERT INTO checks VALUES (999);
+\endif
+""")
+        result, statements = run(r"""SELECT true AS enabled \gset
+\if 1
+\i scripts/run.sql
+\endif
+\ir scripts/common.sql
+SELECT sum(i) FROM checks;
+ROLLBACK;
+""")
+        assert result.returncode == 0 and result.stdout == "17\n46\n", result
+        assert statements.count(b"INSERT INTO checks VALUES (23)") == 2, statements
+        assert query("SELECT count(*) FROM checks") == "0"
+
+        redirected = work / "redirected.sql"
+        redirected.write_text("BEGIN;\nSET LOCAL log_statement = 'all';\nCOMMIT;\nROLLBACK;\n")
+        start = log.stat().st_size
+        with redirected.open() as script:
+            result = sp.run([binary, "-qAt"], stdin=script, text=True, capture_output=True, timeout=10)
+        statements = log.read_bytes()[start:]
+        assert result.returncode and "to commit:" not in result.stderr, result
+        assert b"ROLLBACK" in statements and b"COMMIT" not in statements, statements
+
+        (sub / "loop.sql").write_text("\\ir alias.sql\n")
+        (sub / "alias.sql").symlink_to("loop.sql")
+        for i in range(33):
+            (sub / f"{i}.sql").write_text(f"\\ir {i+1}.sql\n")
+        for command, error in [(r"\i scripts/loop.sql", "recursive include"),
+                               (r"\i scripts/0.sql", "nesting limit"),
+                               (r"\if", "Boolean"), (r"\if :missing", "Boolean"),
+                               ("\\if false\n\\elif maybe", "Boolean"),
+                               (r"\else", "unexpected"), (r"\if true", "missing"),
+                               ("\\if false\n\\else\n\\else", "unexpected")]:
+            result, _ = run(command + "\n")
+            assert result.returncode and error in result.stderr, result
+
+        for problem in ["SELECT 1/0;", "END;", "COMMIT;\nROLLBACK;", r"\c postgres",
+                        r"\if false", "SELECT 12", r"\restrict key", r"\prompt x"]:
+            (sub / "child.sql").write_text(problem + "\n")
+            (sub / "parent.sql").write_text("\\ir child.sql\nINSERT INTO checks VALUES (999);\n")
+            result, statements = run("\\i scripts/parent.sql\nINSERT INTO checks VALUES (999);\n")
+            assert result.returncode and "to commit:" not in result.stderr, result
+            assert b"ROLLBACK" not in statements, statements
+
+        result, statements = run(r"""\restrict Ab12
+\unrestrict wrong
+\echo forbidden
+\i scripts/common.sql
+INSERT INTO checks VALUES (999) \g
+END;
+SELECT 19;
+\unrestrict Ab12
+\echo restored
+COMMIT;
+ROLLBACK;
+""")
+        assert result.returncode and result.stdout == "19\nrestored\n", result
+        assert "to commit:" not in result.stderr and "Restricted mode" in result.stderr, result
+        assert b"ROLLBACK" in statements and b"INSERT INTO checks" not in statements, statements
+        assert not re.search(rb"execute [^:]+: END", statements), statements
+
+
 def check_variables(binary):
     def run(script, *args):
         return sp.run([binary, "-qAt", *args], input=script, text=True,
@@ -1014,6 +1112,7 @@ for binary in clients:
     check_service_failure(binary)
     check_password_failure(binary)
     check_files(binary)
+    check_scripts(binary)
     check_variables(binary)
     check_bindings(binary)
     check_query_buffer(binary)

@@ -14,7 +14,7 @@ use std::{
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn local_file(arg: &str, input: bool) -> Result<File> {
+pub fn local_path(arg: &str) -> Result<&std::path::Path> {
     let path = if let Some(path) = arg.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
         path
     } else if arg.contains(' ') {
@@ -30,6 +30,11 @@ fn local_file(arg: &str, input: bool) -> Result<File> {
     {
         return Err("expected a local filename".into());
     }
+    Ok(std::path::Path::new(path))
+}
+
+fn local_file(arg: &str, input: bool) -> Result<File> {
+    let path = local_path(arg)?;
     if !input {
         return Ok(OpenOptions::new()
             .write(true)
@@ -37,6 +42,10 @@ fn local_file(arg: &str, input: bool) -> Result<File> {
             .mode(0o600)
             .open(path)?);
     }
+    open_input(path)
+}
+
+pub fn open_input(path: &std::path::Path) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)

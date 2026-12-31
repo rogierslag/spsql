@@ -80,6 +80,30 @@ Names are case sensitive and contain ASCII letters, digits and underscores. Both
 
 Use `:'name'` for a SQL literal and `:"name"` for one identifier. Unlike psql, spsql refuses raw `:name` and undefined variables. For an array slice, put a space after the colon as in `items[1: 2]` to keep `:2` from looking like a raw variable. Expansion happens as you enter SQL, outside quotes and comments. Values never expand into commands or further references. With piped or redirected input, a variable error, a failed `\gset` or any `\prompt` stops the script immediately so later queries cannot reuse an old value.
 
+### Run part of a maintenance script
+
+Suppose you start spsql in the project directory and run `\i maintenance/check.sql`. The following lines in `check.sql` load `maintenance/details.sql` only when the query returns true.
+
+```sql
+BEGIN;
+SELECT EXISTS (SELECT 1 FROM orders WHERE shipped_at IS NULL) AS pending_orders
+\gset
+\if :pending_orders
+  \ir details.sql
+\else
+  \echo All orders have shipped.
+\endif
+ROLLBACK;
+```
+
+- `\i` and `\include` resolve paths from the working directory. `\ir` and `\include_relative` start from the directory of the file that contains the command. At the prompt or on stdin they use the working directory. Use single quotes around paths with spaces. The same local filename rules apply as for `\copy`. Includes can nest up to 32 files. Reusing a file after it finishes is fine. Including a file already on the stack fails.
+- Use `\if`, zero or more `\elif` branches, an optional `\else` and `\endif`. Blocks can nest. Supply one Boolean or a variable such as `:pending_orders`. Both clients accept `true`, `false`, `yes`, `no`, `on`, `off`, their unambiguous prefixes, `1` and `0`, ignoring case. Skipped branches execute no commands and expand no variables. A missing or invalid condition stops the session when evaluated.
+- `\restrict Ab12` disables all backslash commands, including inline commands such as `\g`. Only `\unrestrict Ab12` restores them. Choose a case-sensitive key of ASCII letters and digits. SQL still goes through the transaction checks.
+
+Put each script command on its own line with an empty query buffer. Finish each statement, binding, conditional and restricted section in the same file. Included files share the connection, transaction and variables. Unlike psql, spsql stops the whole session on the first failure in an included file. It refuses database switches, prompts, quit commands and commits from these files. At the terminal you can review the changes and commit after the file finishes.
+
+Both clients refuse `COMMIT` when reading SQL from a redirected regular file or after a pipe uses an include, conditional or restriction command. A following `ROLLBACK` remains available to the outer script. Plain pipes without these commands still use the next line for commit confirmation.
+
 ### Execute or describe a query
 
 Use `\g` in place of a semicolon to run the current query. Use `\gx` to expand just that result. Both accept the same SQL as the semicolon form, including the confirmation step for `COMMIT`. You can put the command at the end of the SQL or on the next line.
@@ -255,7 +279,7 @@ WHERE id = 42;
 - Inside an active transaction you can use ordinary queries, DML, DDL, savepoints, cursors, prepared statements and session settings. The clients keep an explicit list of supported commands. After an SQL error only a full `ROLLBACK;` is accepted.
 - The scanner requires `client_encoding=UTF8` and `standard_conforming_strings=on`. Changing either to an unsupported value closes the session. Use dollar quotes around procedural bodies containing semicolons.
 - Both clients stream tab-separated rows in PostgreSQL text format, escaping control characters. Memory use depends on the size of individual rows. A later error can invalidate results already displayed.
-- With piped or redirected input, the clients normally keep processing so you can roll back. Failed database switches and variable errors stop the script. They exit with status 1 if any statement failed, was refused, a commit was cancelled or input ended mid-statement. Interactive errors return you to the prompt.
+- With piped or redirected input, the clients normally keep processing so you can roll back. Failed database switches and variable errors stop the script. They exit with status 1 if any statement failed, was refused, a commit was cancelled or input ended mid-statement. Interactive SQL errors return you to the prompt. Script structure errors and failures in included files end the session.
 
 ### Run a query with `-c`
 
@@ -281,7 +305,7 @@ Ending a pipe with an open transaction returns status 1, even if every query suc
 
 ## Limits
 
-- SQL `COPY`, psql scripts, shell escapes, two-phase commits and transaction aliases such as `END` remain disabled.
+- SQL `COPY`, shell escapes, two-phase commits and transaction aliases such as `END` remain disabled.
 - The transaction guard does not validate `WHERE` clauses or replace database privileges. Sequence increments and external effects from functions can survive rollback.
 - The supported options cover common invocations. See [issue #2](https://github.com/rogierslag/spsql/issues/2) for remaining compatibility work, including `-f` and additional psql metacommands.
 

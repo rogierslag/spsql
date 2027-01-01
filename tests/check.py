@@ -35,6 +35,78 @@ def read_until(p, suffix):
     return data.decode()
 
 
+def check_monitors(binary):
+    def run(script):
+        return sp.run([binary, "-qAt"], input=script, text=True, capture_output=True, timeout=6)
+
+    commands = [r"\activity", r"\locks", r"\progress", r"\transactions",
+                r"\replication", r"\connections", r"\sizes", r"\vacuum"]
+    for suffix in ["", r" \watch count=1"]:
+        result = run("".join(command + suffix + "\n" for command in commands))
+        assert result.returncode == 0 and not result.stderr, result
+        assert "public|checks|table|" in result.stdout and "public|checks|0|" in result.stdout, result
+
+    result = run(r"""SELECT 56789
+\connections \watch i=.01 c=2
+\p
+\r
+BEGIN;
+\connections
+\connections \watch c=1
+SELECT 42;
+SELECT 1/0;
+\connections
+ROLLBACK;
+\connections extra
+\connections \watch 0
+\connections \watch c=1 \gexec
+""")
+    assert result.returncode == 1 and result.stderr.count("Refused.") == 5, result
+    assert result.stdout.count("spsql_test|spsql_tester|") == 3, result
+    assert "SELECT 56789" in result.stdout and result.stdout.endswith("42\n"), result
+
+    def wait_for(sql):
+        deadline = time.monotonic() + 5
+        while not query(sql):
+            assert time.monotonic() < deadline, sql
+            time.sleep(.02)
+
+    def session():
+        return sp.Popen(["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"],
+                        stdin=sp.PIPE, stdout=sp.PIPE, env=dict(os.environ, PGAPPNAME="monitor-test"))
+
+    def send(p, sql):
+        p.stdin.write(sql + b"\n")
+        p.stdin.flush()
+
+    with session() as owner, session() as waiter:
+        try:
+            send(owner, b"BEGIN; LOCK checks; SELECT pg_backend_pid();")
+            blocker = owner.stdout.readline().decode().strip()
+            send(waiter, b"SELECT pg_backend_pid(); SELECT * FROM checks;")
+            blocked = waiter.stdout.readline().decode().strip()
+            assert blocker.isdigit() and blocked.isdigit()
+            wait_for(f"SELECT 1 WHERE {blocker} = ANY(pg_blocking_pids({blocked}))")
+            result = run("\\locks \\watch m=1 c=1\n\\activity\n\\transactions\n\\connections\n")
+            assert result.returncode == 0 and f"{blocked}|{blocker}|" in result.stdout, result
+            assert "SELECT * FROM checks" in result.stdout and "idle in transaction" in result.stdout, result
+            assert "spsql_test|spsql_tester|monitor-test|2|" in result.stdout, result
+            send(owner, b"ROLLBACK;")
+            wait_for(f"SELECT 1 WHERE cardinality(pg_blocking_pids({blocked})) = 0")
+            result = run("\\locks \\watch m=1\n")
+            assert result.returncode == 0 and not result.stdout, result
+
+            send(owner, b"COPY checks FROM STDIN;")
+            wait_for(f"SELECT 1 FROM pg_stat_progress_copy WHERE pid = {blocker}")
+            result = run("\\progress\n")
+            assert result.returncode == 0 and f"{blocker}|spsql_test|COPY FROM|checks|" in result.stdout, result
+            send(owner, b"\\.")
+        finally:
+            # Release the lock before waiting for the blocked client to exit.
+            owner.stdin.close()
+            owner.wait(timeout=5)
+
+
 def check_watch(binary):
     def run(script):
         return sp.run([binary, "-qAt"], input=script, text=True, capture_output=True, timeout=6)
@@ -1656,6 +1728,7 @@ for binary in clients:
     check_service_failure(binary)
     check_role_password(binary)
     check_password_failure(binary)
+    check_monitors(binary)
     check_watch(binary)
     check_refusals(binary)
     check_files(binary)

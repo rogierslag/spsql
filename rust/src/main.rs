@@ -2,6 +2,7 @@ mod bind;
 mod catalog;
 mod files;
 mod local;
+mod monitor;
 mod options;
 mod password;
 mod pgpass;
@@ -247,6 +248,27 @@ fn run(status: &mut i32) -> Result<(), Box<dyn std::error::Error>> {
         if meta {
             let cmd = command.split_whitespace().next().unwrap();
             let arg = command[cmd.len()..].trim();
+            if let Some(query) = monitor::query(cmd) {
+                match (state, arg) {
+                    ("TX", "") => db.execute(query, &[])?,
+                    ("LOCKED", "") => db.monitor_once(query)?,
+                    ("LOCKED", args) if args.split_whitespace().next() == Some(r"\watch") => {
+                        if let Some(options) = watch::parse(args) {
+                            db.watch(query, options)?;
+                        } else {
+                            db.failed = true;
+                            eprintln!(r"Refused. Invalid \watch options.");
+                        }
+                    }
+                    _ => {
+                        db.failed = true;
+                        eprintln!(
+                            r"Refused. Use a monitor on its own or append \watch while LOCKED."
+                        );
+                    }
+                }
+                continue;
+            }
             match cmd {
                 r"\password" => {
                     if !interactive {
@@ -366,6 +388,15 @@ fn run(status: &mut i32) -> Result<(), Box<dyn std::error::Error>> {
 \restrict key | \unrestrict key  Disable or restore backslash commands
 \set name [value] | \unset name  Set or remove a user variable
 \prompt [message] name  Read a variable interactively
+\activity  Running queries, duration and waits
+\locks  Blocked sessions and their blockers
+\progress  Maintenance, COPY and backup progress
+\transactions  Open transactions, oldest first
+\replication  WAL senders and replication lag
+\connections  Client connections by database, role and application
+\sizes  20 largest user tables and indexes
+\vacuum  Dead rows and recent vacuum and analyze times
+Append \watch [options] to any monitor while LOCKED
 \watch [seconds] [count=N] [min_rows=N]  Repeat a read-only query while LOCKED
 \gset [prefix]  Store one result row in variables
 \g  Execute the query buffer

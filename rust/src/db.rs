@@ -8,7 +8,7 @@ const VERIFY: &str = r#"SELECT 1 FROM pg_catalog.pg_prepared_statements
 use postgres_client::{Config, Host, TxStatus};
 
 pub struct Connection {
-    client: Wire,
+    pub(crate) client: Wire,
     pub output: crate::options::Output,
     pub failed: bool,
     pub label: String,
@@ -165,7 +165,7 @@ impl Connection {
                 VERIFY,
                 &[name.into(), sql.into()],
                 &self.output,
-                Request::Verify,
+                Request::Internal,
             )
             .map_err(|e| format!("Session stopped. {e}"))?;
         Ok(self.state() == "TX" && tag.as_deref() == Some("SELECT 1"))

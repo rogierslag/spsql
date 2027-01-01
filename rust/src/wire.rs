@@ -23,7 +23,7 @@ pub enum Request<'a> {
     Prepare(&'a str),
     Named(&'a str),
     Close(&'a str),
-    Verify,
+    Internal,
     Password,
 }
 
@@ -50,18 +50,64 @@ impl Socket for StreamOwned<ClientConnection, Box<dyn Socket>> {
     }
 }
 
-fn connect(cfg: &Config) -> Result<Box<dyn Socket>> {
+#[derive(Clone)]
+pub struct Cancel {
+    token: Option<postgres_client::CancelToken>,
+    peer: Option<std::net::SocketAddr>,
+    tls: Option<(std::sync::Arc<rustls::ClientConfig>, String, bool)>,
+}
+impl Cancel {
+    // The driver's cancel_blocking always uses plaintext and resolves DNS again.
+    pub fn send(&self) -> Result<()> {
+        let token = self.token.as_ref().ok_or("no cancellation key")?;
+        let Some(peer) = self.peer else {
+            return Ok(token.cancel_blocking()?);
+        };
+        let timeout = Duration::from_secs(5);
+        let mut socket: Box<dyn Socket> = Box::new(TcpStream::connect_timeout(&peer, timeout)?);
+        socket.timeout(Some(timeout))?;
+        let mut frame = BytesMut::new();
+        if let Some((config, name, direct)) = &self.tls {
+            if !direct {
+                frontend::ssl_request(&mut frame);
+                socket.write_all(&frame)?;
+                frame.clear();
+                let mut reply = [0];
+                socket.read_exact(&mut reply)?;
+                if reply != *b"S" {
+                    return Err("TLS refused".into());
+                }
+            }
+            let mut tls = ClientConnection::new(config.clone(), name.clone().try_into()?)?;
+            tls.complete_io(&mut socket)?;
+            if *direct && tls.alpn_protocol() != Some(b"postgresql") {
+                return Err("missing PostgreSQL ALPN".into());
+            }
+            socket = Box::new(StreamOwned::new(tls, socket));
+        }
+        token.encode_frame(&mut frame);
+        socket.write_all(&frame)?;
+        socket.flush()?;
+        // PostgreSQL closes the cancel socket after processing the request.
+        let _ = socket.read(&mut [0]);
+        Ok(())
+    }
+}
+fn connect(cfg: &Config) -> Result<(Box<dyn Socket>, Option<std::net::SocketAddr>)> {
     match cfg.get_host() {
-        Host::Unix(dir) => Ok(Box::new(UnixStream::connect(
-            dir.join(format!(".s.PGSQL.{}", cfg.get_port())),
-        )?)),
+        Host::Unix(dir) => Ok((
+            Box::new(UnixStream::connect(
+                dir.join(format!(".s.PGSQL.{}", cfg.get_port())),
+            )?),
+            None,
+        )),
         Host::Tcp(host) => {
             let mut last = io::Error::other("no addresses for host");
             for addr in (host.as_str(), cfg.get_port()).to_socket_addrs()? {
                 match TcpStream::connect_timeout(&addr, cfg.get_connect_timeout()) {
                     Ok(stream) => {
                         stream.set_nodelay(true)?;
-                        return Ok(Box::new(stream));
+                        return Ok((Box::new(stream), Some(addr)));
                     }
                     Err(e) => last = e,
                 }
@@ -72,6 +118,7 @@ fn connect(cfg: &Config) -> Result<Box<dyn Socket>> {
 }
 
 pub struct Wire {
+    pub cancel: Cancel,
     socket: Box<dyn Socket>,
     buffer: BytesMut,
     pub status: TxStatus,
@@ -90,7 +137,8 @@ fn check_setting(name: &str, value: &str) -> Result<()> {
 
 impl Wire {
     pub fn open(cfg: Config) -> Result<Self> {
-        let mut socket = connect(&cfg)?;
+        let (mut socket, peer) = connect(&cfg)?;
+        let mut cancel_tls = None;
         let timeout = cfg.get_connect_timeout();
         let mut core = ConnCore::new(cfg)?;
         let start = Instant::now();
@@ -117,11 +165,13 @@ impl Wire {
                     core.read_buf_mut().extend_from_slice(&buf[..n]);
                     core.on_read(n);
                 }
-                StepOutput::StartTls { server_name, .. } => {
-                    let mut tls = ClientConnection::new(
-                        build_client_config(core.config())?,
-                        server_name.try_into()?,
-                    )?;
+                StepOutput::StartTls {
+                    server_name,
+                    direct,
+                } => {
+                    let config = build_client_config(core.config())?;
+                    cancel_tls = Some((config.clone(), server_name.clone(), direct));
+                    let mut tls = ClientConnection::new(config, server_name.try_into()?)?;
                     tls.complete_io(&mut socket)?;
                     core.on_tls_established(tls.alpn_protocol());
                     socket = Box::new(StreamOwned::new(tls, socket));
@@ -145,6 +195,11 @@ impl Wire {
             )?;
         }
         Ok(Self {
+            cancel: Cancel {
+                token: core.cancel_token(),
+                peer,
+                tls: cancel_tls,
+            },
             socket,
             buffer: core.read_buf_mut().split(),
             status: core.tx_status(),
@@ -195,7 +250,7 @@ impl Wire {
                 frontend::parse("", sql, [], &mut buf)?;
                 frontend::describe(b'S', "", &mut buf)?;
             }
-            Request::Execute | Request::Password | Request::Verify | Request::Named(_) => {
+            Request::Execute | Request::Password | Request::Internal | Request::Named(_) => {
                 let name = if let Request::Named(name) = request {
                     name
                 } else {
@@ -233,7 +288,7 @@ impl Wire {
         let mut tag = None;
         let hidden = capture.is_some()
             || copy.is_some()
-            || request == Request::Verify
+            || request == Request::Internal
             || format.hide_limits && sql == crate::TRANSACTION_LIMITS;
         let mut rows = 0;
         let mut names = Vec::new();

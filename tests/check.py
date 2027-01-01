@@ -6,6 +6,7 @@ import select
 import signal
 import subprocess as sp
 import tempfile
+import time
 from pathlib import Path
 from confirmation import session_with_terminal
 
@@ -34,11 +35,72 @@ def read_until(p, suffix):
     return data.decode()
 
 
+def check_watch(binary):
+    def run(script):
+        return sp.run([binary, "-qAt"], input=script, text=True, capture_output=True, timeout=6)
+
+    result = run(r"""SELECT current_setting('transaction_read_only'), transaction_timestamp(), pg_backend_pid()
+\watch interval=.01 count=2
+SELECT 'one' \watch i=.01 c=3 m=2
+SELECT 1 WHERE false \watch min_rows=1
+BEGIN;
+SELECT 'back';
+ROLLBACK;
+""")
+    assert result.returncode == 0, result
+    first, second, one, back = result.stdout.splitlines()
+    a, b = first.split("|"), second.split("|")
+    assert a[0] == b[0] == "on" and a[1] != b[1] and a[2] == b[2], result
+    assert (one, back) == ("one", "back"), result
+
+    for command in [r"\watch", r"COMMIT \watch c=1", r"END \watch c=1",
+                    r"COMMIT AND CHAIN \watch c=1", r"DELETE FROM checks \watch c=1",
+                    r"WITH d AS (DELETE FROM checks RETURNING *) SELECT * FROM d \watch c=1",
+                    r"SELECT 1 INTO TEMP TABLE bad \watch c=1",
+                    r"SELECT 1; SELECT 2 \watch c=1",
+                    *[r"SELECT 1 \watch " + opt for opt in
+                      ("0", "-1", "i=NaN", "1 i=2", "c=0", "m=-1", "count=1 c=1", "unknown=2")]]:
+        result = run(command + "\nBEGIN;\nSELECT 42;\nROLLBACK;\n")
+        assert result.returncode == 1 and result.stdout == "42\n", (command, result)
+
+    result = run(r"""SELECT 1/0 \watch c=3
+\errverbose
+BEGIN;
+SELECT 42;
+ROLLBACK;
+""")
+    assert result.returncode == 1 and "22012" in result.stderr and "42" in result.stdout, result
+
+    # Interrupt both the timer and an in-flight query. Keep using the session.
+    tls = dict(os.environ, PGHOST="localhost", PGSSLMODE="verify-full",
+               PGSSLROOTCERT=str(root / "ca.crt"), PGPASSFILE=str(root / ".pgpass"))
+    slow = b"SELECT pg_sleep(30) /* watch_interrupt */"
+    for sql, env in [(b"SELECT 12345", None), (slow, None), (slow, tls)]:
+        with sp.Popen([binary, "-qAt"], stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE, env=env) as p:
+            try:
+                p.stdin.write(sql + b" \\watch 30\n")
+                p.stdin.flush()
+                if b"pg_sleep" in sql:
+                    deadline = time.monotonic() + 5
+                    while query("SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() "
+                                "AND state='active' AND query LIKE '%watch_interrupt%'") == "0":
+                        assert time.monotonic() < deadline
+                        time.sleep(.02)
+                else:
+                    read_until(p, b"12345\n")
+                p.send_signal(signal.SIGINT)
+                out, err = p.communicate(b"BEGIN;\nSELECT 77;\nROLLBACK;\n", timeout=6)
+                assert p.returncode == 0 and out == b"77\n", (binary, out, err)
+            finally:
+                if p.poll() is None:
+                    p.kill()
+
+
 def check_refusals(binary):
     commands = [
         (r"\;", "one statement"),
         (r"\gexec", "Automatic execution"),
-        (r"\watch 1", "Automatic execution"),
+        (r"\watch 1", "requires LOCKED"),
         (r"\! touch launched", "Shell and environment"),
         (r"\getenv x HOME", "Shell and environment"),
         (r"\setenv HOME changed", "Shell and environment"),
@@ -1594,6 +1656,7 @@ for binary in clients:
     check_service_failure(binary)
     check_role_password(binary)
     check_password_failure(binary)
+    check_watch(binary)
     check_refusals(binary)
     check_files(binary)
     check_scripts(binary)

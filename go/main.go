@@ -486,7 +486,7 @@ func run() error {
 		if meta {
 			catalog = catalogQuery(s)
 		}
-		if meta && catalog == nil && strings.Fields(s)[0] != "\\gset" && s != "\\g" && s != "\\gx" && s != "\\gdesc" {
+		if meta && catalog == nil && strings.Fields(s)[0] != "\\gset" && !(state == "LOCKED" && strings.Fields(s)[0] == `\watch`) && s != "\\g" && s != "\\gx" && s != "\\gdesc" {
 			if target, connect := connectCommand(s); connect {
 				var problem string
 				switch {
@@ -548,6 +548,7 @@ func run() error {
 \restrict key | \unrestrict key  Disable or restore backslash commands
 \set name [value] | \unset name  Set or remove a user variable
 \prompt [message] name  Read a variable interactively
+\watch [seconds] [count=N] [min_rows=N]  Repeat a read-only query while LOCKED
 \gset [prefix]  Store one result row in variables
 \g  Execute the query buffer
 \gx  Execute the query buffer with expanded output once
@@ -608,6 +609,7 @@ Append S for system objects, + for details, x for one expanded result
 			continue
 		}
 		var capture bool
+		var watching string
 		var prefix string
 		describe := false
 		format := output
@@ -649,7 +651,9 @@ Append S for system objects, + for details, x for one expanded result
 				if _, connect := connectCommand(suffix); connect && !interactive {
 					return errors.New("Refused. Database switches must be on a separate line.")
 				}
-				if strings.Fields(suffix)[0] == "\\gset" {
+				if strings.Fields(suffix)[0] == `\watch` {
+					watching = suffix
+				} else if strings.Fields(suffix)[0] == "\\gset" {
 					capture = true
 					prefix = strings.TrimSpace(suffix[len("\\gset"):])
 				} else {
@@ -688,6 +692,16 @@ Append S for system objects, + for details, x for one expanded result
 			current = scan
 			pending.Reset()
 			scan = scanner{}
+		}
+		if watching != "" {
+			w, ok := parseWatch(watching)
+			if state != "LOCKED" || !current.watchable() || !ok {
+				failed = true
+				fmt.Fprintln(os.Stderr, `Refused. \watch requires LOCKED, a read-only query and valid options.`)
+			} else if fatal := handleError(watch(db, sql, output, w)); fatal != nil {
+				return fatal
+			}
+			continue
 		}
 		if capture {
 			var problem error

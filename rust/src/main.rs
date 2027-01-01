@@ -9,6 +9,7 @@ mod scan;
 mod script;
 mod service;
 mod variables;
+mod watch;
 mod wire;
 use scan::Scanner;
 mod db;
@@ -300,6 +301,7 @@ fn run(status: &mut i32) -> Result<(), Box<dyn std::error::Error>> {
         if meta
             && catalog.is_none()
             && command.split_whitespace().next() != Some(r"\gset")
+            && !(state == "LOCKED" && command.split_whitespace().next() == Some(r"\watch"))
             && !matches!(command, "\\g" | "\\gx" | "\\gdesc")
         {
             if let Some(target) = connect_command(command) {
@@ -364,6 +366,7 @@ fn run(status: &mut i32) -> Result<(), Box<dyn std::error::Error>> {
 \restrict key | \unrestrict key  Disable or restore backslash commands
 \set name [value] | \unset name  Set or remove a user variable
 \prompt [message] name  Read a variable interactively
+\watch [seconds] [count=N] [min_rows=N]  Repeat a read-only query while LOCKED
 \gset [prefix]  Store one result row in variables
 \g  Execute the query buffer
 \gx  Execute the query buffer with expanded output once
@@ -429,6 +432,7 @@ Append S for system objects, + for details, x for one expanded result
             continue;
         }
         let mut prefix = None;
+        let mut watching = None;
         let mut describe = false;
         let mut expanded = catalog.as_ref().is_some_and(|request| request.expanded);
         let (sql, params, current) = if let Some(catalog::Request { sql, params, .. }) = catalog {
@@ -475,6 +479,9 @@ Append S for system objects, + for details, x for one expanded result
                     suffix if !interactive && connect_command(suffix).is_some() => {
                         return Err("Refused. Database switches must be on a separate line.".into());
                     }
+                    suffix if suffix.split_whitespace().next() == Some(r"\watch") => {
+                        watching = Some(suffix.to_owned())
+                    }
                     suffix if suffix.split_whitespace().next() == Some(r"\gset") => {
                         prefix = Some(suffix[r"\gset".len()..].trim().to_owned())
                     }
@@ -510,6 +517,17 @@ Append S for system objects, + for details, x for one expanded result
             let current = std::mem::take(&mut scanner);
             (sql, vec![], current)
         };
+        if let Some(command) = watching {
+            if let Some(options) =
+                watch::parse(&command).filter(|_| state == "LOCKED" && current.watchable())
+            {
+                db.watch(&sql, options)?;
+            } else {
+                db.failed = true;
+                eprintln!(r"Refused. \watch requires LOCKED, a read-only query and valid options.");
+            }
+            continue;
+        }
         if let Some(prefix) = prefix {
             let result =
                 if state != "TX" || !current.bindable() || !variables::valid_prefix(&prefix) {

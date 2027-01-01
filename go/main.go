@@ -186,7 +186,14 @@ func run() error {
 		}
 		tags = append(tags, safe(tag))
 	}
-	exec := func(name, sql string, params [][]byte, output outputOptions, describe bool) error {
+	type requestMode int
+	const (
+		executeRequest requestMode = iota
+		describeRequest
+		passwordRequest
+	)
+	exec := func(name, sql string, params [][]byte, output outputOptions, mode requestMode) error {
+		describe := mode == describeRequest
 		var tag string
 		start := time.Now()
 		var err error
@@ -202,6 +209,17 @@ func run() error {
 			tags, omitted = nil, 0
 		} else if !describe && err == nil && tag != "BEGIN" && sql != transactionLimits {
 			record(tag)
+		}
+		if mode == passwordRequest && err != nil {
+			// Server details may contain the entire ALTER ROLE statement.
+			var pgErr *pgconn.PgError
+			if db.IsClosed() || !errors.As(err, &pgErr) {
+				return errors.New("session stopped during password change")
+			}
+			failed = true
+			lastError = "Password change failed."
+			fmt.Fprintln(os.Stderr, lastError)
+			return nil
 		}
 		return handleError(err)
 	}
@@ -335,7 +353,7 @@ func run() error {
 			}
 			if included || batch {
 				switch cmd {
-				case "\\c", "\\connect", "\\prompt", "\\quit", "\\q":
+				case "\\c", "\\connect", "\\prompt", "\\password", "\\quit", "\\q":
 					return errors.New("command unavailable in script files")
 				}
 			}
@@ -366,7 +384,7 @@ func run() error {
 				}
 				format := output
 				format.expanded = format.expanded || s == "\\gx"
-				if err := exec(b.name, b.sql, b.params, format, false); err != nil {
+				if err := exec(b.name, b.sql, b.params, format, executeRequest); err != nil {
 					return err
 				}
 				continue
@@ -384,6 +402,33 @@ func run() error {
 			cmd := strings.Fields(s)[0]
 			arg := strings.TrimSpace(s[len(cmd):])
 			switch cmd {
+			case "\\password":
+				if !interactive {
+					return errors.New("password requires an interactive terminal")
+				}
+				if state != "TX" || pending.Len() != 0 {
+					fmt.Fprintln(os.Stderr, "Refused. Password changes require an active transaction and an empty buffer.")
+					continue
+				}
+				sql, err := passwordSQL(db, arg)
+				if err != nil {
+					if fatal := handleError(err); fatal != nil {
+						return fatal
+					}
+					continue
+				}
+				if sql == "" {
+					continue
+				}
+				var check scanner
+				check.feed(sql)
+				if db.TxStatus() != 'T' || !check.allowed() || check.open() {
+					return errors.New("invalid password request")
+				}
+				if err := exec("", sql, nil, output, passwordRequest); err != nil {
+					return err
+				}
+				continue
 			case "\\set", "\\unset", "\\prompt":
 				err := vars.command(cmd, arg, readValue)
 				if err != nil {
@@ -530,6 +575,7 @@ Append S for system objects, + for details, x for one expanded result
 \a \t \f \C \pset  Output format, tuples, separator, title and settings
 \echo \qecho \warn  Print messages
 \c or \connect database  Switch while LOCKED with an empty buffer
+\password [role]  Change a password in an interactive transaction
 \conninfo  Show the connection
 \p or \print  Show unfinished SQL
 \r or \reset  Clear unfinished SQL
@@ -756,11 +802,15 @@ Append S for system objects, + for details, x for one expanded result
 				continue
 			}
 		}
-		if err := exec("", sql, params, format, describe); err != nil {
+		mode := executeRequest
+		if describe {
+			mode = describeRequest
+		}
+		if err := exec("", sql, params, format, mode); err != nil {
 			return err
 		}
 		if state == "LOCKED" && db.TxStatus() == 'T' {
-			if err := exec("", transactionLimits, nil, output, false); err != nil {
+			if err := exec("", transactionLimits, nil, output, executeRequest); err != nil {
 				return err
 			}
 		}

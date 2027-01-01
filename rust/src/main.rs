@@ -3,6 +3,7 @@ mod catalog;
 mod files;
 mod local;
 mod options;
+mod password;
 mod pgpass;
 mod scan;
 mod script;
@@ -202,7 +203,10 @@ fn run(status: &mut i32) -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
             if (included || batch)
-                && matches!(cmd, r"\c" | r"\connect" | r"\prompt" | r"\quit" | r"\q")
+                && matches!(
+                    cmd,
+                    r"\c" | r"\connect" | r"\prompt" | r"\password" | r"\quit" | r"\q"
+                )
             {
                 return Err("command unavailable in script files".into());
             }
@@ -243,6 +247,19 @@ fn run(status: &mut i32) -> Result<(), Box<dyn std::error::Error>> {
             let cmd = command.split_whitespace().next().unwrap();
             let arg = command[cmd.len()..].trim();
             match cmd {
+                r"\password" => {
+                    if !interactive {
+                        return Err("password requires an interactive terminal".into());
+                    }
+                    if state != "TX" || !pending.is_empty() {
+                        eprintln!(
+                            "Refused. Password changes require an active transaction and an empty buffer."
+                        );
+                    } else {
+                        password::change(&mut db, arg)?;
+                    }
+                    continue;
+                }
                 r"\set" | r"\unset" | r"\prompt" => {
                     if let Err(e) =
                         variables::command(&mut vars, cmd, arg, interactive, &mut editor)
@@ -374,6 +391,7 @@ Append S for system objects, + for details, x for one expanded result
 \a \t \f \C \pset  Output format, tuples, separator, title and settings
 \echo \qecho \warn  Print messages
 \c or \connect database  Switch while LOCKED with an empty buffer
+\password [role]  Change a password in an interactive transaction
 \conninfo  Show the connection
 \p or \print  Show unfinished SQL
 \r or \reset  Clear unfinished SQL
@@ -497,7 +515,7 @@ Append S for system objects, + for details, x for one expanded result
                 if state != "TX" || !current.bindable() || !variables::valid_prefix(&prefix) {
                     Err("gset requires a query in a transaction and an optional prefix")
                 } else {
-                    db.capture(&sql)?
+                    db.capture(&sql, true)?
                         .ok_or("gset query failed")
                         .and_then(|row| row.apply(&mut vars, &prefix))
                 };

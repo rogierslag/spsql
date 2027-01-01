@@ -224,6 +224,10 @@ extern "C" fn interrupt(_: libc::c_int) {
 // Only intercept SIGINT during COPY. The editor owns it at the prompt.
 pub struct Interrupt(libc::sigaction);
 impl Interrupt {
+    pub fn interrupted(&self) -> bool {
+        INTERRUPTED.load(Ordering::Relaxed)
+    }
+
     pub fn install() -> io::Result<Self> {
         INTERRUPTED.store(false, Ordering::Relaxed);
         // SAFETY: initialize the mask and save the previous action for Drop.

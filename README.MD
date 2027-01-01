@@ -48,6 +48,8 @@ Use the following commands on their own line at the prompt or on stdin. The `-c`
 | `\a`, `\t [on\|off]`, `\f text`, `\C text` | Toggle unaligned output, toggle tuples only, set the field separator or set a title. Use `\C` to clear it. |
 | `\pset` | List settings. Set `format` (aligned or unaligned), `fieldsep`, `title`, `null`, `tuples_only`, `expanded` or `footer`. Boolean settings accept on/off or toggle. Aligned uses the usual streaming tab format. Footer controls unaligned row counts. Other formats and options are refused. |
 | `\password [role]` | Change a role password at the terminal inside a transaction. |
+| `\encoding [UTF8]` | Show the current client encoding. Both SQL scanners require UTF8. Specifying UTF8 leaves it unchanged. The client refuses other encodings locally. |
+| `\s` | Show the last 100 interactive history entries, including those from before a database switch. Connection commands, continuation lines, prompt answers and commit codes stay out of history. Unfinished SQL stays in the buffer. |
 | `\conninfo` | Print the environment, user, endpoint and database from the prompt. |
 | `\p`, `\print` | Show unfinished SQL with control characters escaped. |
 | `\r`, `\reset` | Discard unfinished SQL. |
@@ -69,7 +71,7 @@ The commit code gives you a chance to review database changes. By the time you s
 | `\getenv`, `\setenv`, `\cd` | Environment variables can expose credentials or affect later connections. A directory change can redirect a later import or export. Configure the environment before starting spsql and use explicit paths. |
 | `\startpipeline`, `\sendpipeline`, `\syncpipeline`, `\endpipeline`, `\flushrequest`, `\flush`, `\getresults` | A later request could already be on its way when the first one fails. Use separate statements in a script. Both clients wait for PostgreSQL to report the transaction state before sending the next one. |
 | Raw `:name` in SQL and settings such as `AUTOCOMMIT` and `ON_ERROR_ROLLBACK` | Use `:'name'` for a value or `:"name"` for an identifier. Variables cannot change the transaction checks or skip commit confirmation. |
-| `\s` and `HISTFILE` | Earlier queries can contain sensitive values. History stays in memory. Review the current buffer with `\p` and save just that query with `\w file`. |
+| `\s file` and `HISTFILE` | Earlier queries can contain sensitive values. History stays in memory. Review the current buffer with `\p` and save just that query with `\w file`. |
 
 ### Monitor a query
 
@@ -177,6 +179,29 @@ ROLLBACK;
 In an active transaction, `\gdesc` asks PostgreSQL for the column names and types without executing the statement. In this example it shows the type of `id` and inserts no rows. A server error still requires `ROLLBACK`. Both clients refuse to describe `BEGIN`, `COMMIT` and a full `ROLLBACK`.
 
 All three commands consume the current buffer. An empty buffer is an error and never repeats a previous query. Output goes to stdout unless redirected with `\o`. Both clients refuse arguments, including formatting options, file names and pipes.
+
+### Compare monthly sales by country
+
+Use `\crosstabview` in place of the semicolon. The first column identifies the row, the second supplies the column heading and the third supplies the value.
+
+```sql
+BEGIN;
+SELECT * FROM (VALUES ('NL', 'Jan', 12), ('BE', 'Jan', 4), ('NL', 'Feb', 9))
+  AS sales(country, month, total)
+\crosstabview
+ROLLBACK;
+```
+
+| country | Jan | Feb |
+| --- | ---: | ---: |
+| NL | 12 | 9 |
+| BE | 4 | |
+
+Rows and columns appear in the order they first occur. Missing cells stay blank. A SQL NULL uses the current NULL setting. If two rows supply the same cell, spsql refuses the result. Use `GROUP BY` and `sum()` in the query if you want totals.
+
+Unlike psql, spsql accepts no arguments and requires exactly three result columns. It uses the same buffer and transaction checks as `\g` and turns off expanded display for this result only. The query has already run when spsql checks the result. Use `ROLLBACK;` to undo any changes.
+
+A sparse result can still produce a large table. Both clients limit the pivot to 100 data columns, 100,000 cells including gaps and 8 MiB of input values. If a limit is exceeded, the client finishes reading the response and checks the transaction state. Ordinary queries still stream.
 
 ### Save SQL, results or rows
 

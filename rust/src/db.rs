@@ -137,7 +137,7 @@ impl Connection {
                 &self.output,
                 Request::Execute,
                 None,
-                Some(&mut capture),
+                Some(crate::wire::Capture::Variables(&mut capture)),
             )
             .map_err(|e| format!("Session stopped. {e}"))?;
         if review && self.output.timing {
@@ -177,20 +177,41 @@ impl Connection {
         request: Request<'_>,
     ) -> Result<(), String> {
         let start = std::time::Instant::now();
-        let result = self.client.execute(sql, params, &self.output, request);
+        let mut pivot = crate::crosstab::Crosstab::default();
+        let result = if request == Request::Crosstab {
+            self.client.exchange(
+                sql,
+                params,
+                &self.output,
+                request,
+                None,
+                Some(crate::wire::Capture::Pivot(&mut pivot)),
+            )
+        } else {
+            self.client.execute(sql, params, &self.output, request)
+        };
         if self.output.timing && sql != crate::TRANSACTION_LIMITS {
             println!("Time: {:.3} ms", start.elapsed().as_secs_f64() * 1000.0)
         }
         match result {
             Ok(tag) => {
                 self.failed |= tag.is_none();
+                if tag.is_some()
+                    && let Some(problem) = pivot.problem
+                {
+                    self.failed = true;
+                    eprintln!("Refused. {problem}");
+                }
                 if self.state() == "LOCKED" {
                     self.tags.clear();
                     self.omitted = 0;
                 } else if let Some(tag) = tag
                     && matches!(
                         request,
-                        Request::Execute | Request::Password | Request::Named(_)
+                        Request::Execute
+                            | Request::Password
+                            | Request::Crosstab
+                            | Request::Named(_)
                     )
                     && tag != "BEGIN"
                     && sql != crate::TRANSACTION_LIMITS

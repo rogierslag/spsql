@@ -25,7 +25,8 @@ def check(binary):
             remaining = deadline - time.monotonic()
             assert remaining > 0 and select.select([master], [], [], remaining)[0], output[-500:]
             output += os.read(master, 8192)
-        output = output.split(marker, 1)[1]
+        before, output = output.split(marker, 1)
+        return before
 
     try:
         with sp.Popen([binary], stdin=slave, stdout=slave, stderr=slave,
@@ -46,6 +47,10 @@ def check(binary):
                 expect(b"/space db [LOCKED]>")
                 os.write(master, b"\\c spsql_test\r")
                 expect(b"/spsql_test [LOCKED]>")
+                os.write(master, b"\\s\r")
+                expect(b"history-marker")
+                history = expect(b"/spsql_test [LOCKED]>")
+                assert b"missing_database" not in history and b"space db" not in history, history
                 os.write(master, b"SELECT 'sample-' || 42 \\watch c=1\r")
                 expect(b"Watch 1 | READ ONLY")
                 expect(b"sample-42")

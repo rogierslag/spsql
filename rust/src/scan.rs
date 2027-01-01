@@ -9,6 +9,7 @@ pub struct Scanner {
     first: String,
     second: String,
     explains_execute: bool,
+    watch_write: bool,
     pub sets_isolation: bool,
     pending_setting: bool,
     ended: bool,
@@ -30,6 +31,13 @@ impl Scanner {
         // EXPLAIN options can span several tokens before EXECUTE.
         if self.first == "EXPLAIN" && word.eq_ignore_ascii_case("EXECUTE") {
             self.explains_execute = true;
+        }
+        if matches!(self.first.as_str(), "SELECT" | "WITH")
+            && ["INTO", "INSERT", "UPDATE", "DELETE", "MERGE"]
+                .iter()
+                .any(|k| word.eq_ignore_ascii_case(k))
+        {
+            self.watch_write = true;
         }
         if self.first.is_empty() {
             self.first = word.to_ascii_uppercase()
@@ -194,6 +202,9 @@ impl Scanner {
         } else {
             ""
         }
+    }
+    pub fn watchable(&self) -> bool {
+        !self.watch_write && matches!(self.first.as_str(), "SELECT" | "WITH" | "TABLE" | "VALUES")
     }
     pub fn bindable(&self) -> bool {
         match self.first.as_str() {

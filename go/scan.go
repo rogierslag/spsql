@@ -11,7 +11,7 @@ type scanner struct {
 	dollar                        string
 	depth                         int
 	first, second                 string
-	explainsExecute               bool
+	explainsExecute, watchWrite   bool
 	setsIsolation, pendingSetting bool
 	ended                         bool
 }
@@ -25,6 +25,12 @@ func (s *scanner) token(t string) {
 	// EXPLAIN options can span several tokens before EXECUTE.
 	if s.first == "EXPLAIN" && strings.EqualFold(t, "EXECUTE") {
 		s.explainsExecute = true
+	}
+	if s.first == "SELECT" || s.first == "WITH" {
+		switch strings.ToUpper(t) {
+		case "INTO", "INSERT", "UPDATE", "DELETE", "MERGE":
+			s.watchWrite = true
+		}
 	}
 	if s.first == "" {
 		s.first = strings.ToUpper(t)
@@ -175,6 +181,14 @@ func (s scanner) command() string {
 		return s.first
 	}
 	return ""
+}
+
+func (s scanner) watchable() bool {
+	switch s.first {
+	case "SELECT", "WITH", "TABLE", "VALUES":
+		return !s.watchWrite
+	}
+	return false
 }
 
 func (s scanner) allowed() bool {

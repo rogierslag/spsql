@@ -4,7 +4,8 @@ use std::io::{self, IsTerminal};
 pub fn refusal(line: &str) -> &'static str {
     match line.split_whitespace().next().unwrap() {
         r"\;" => r"Send one statement at a time.",
-        r"\gexec" | r"\watch" => r"Automatic execution is disabled. Use \g with a new query.",
+        r"\watch" => r"\watch requires LOCKED.",
+        r"\gexec" => r"Automatic execution is disabled. Use \g with a new query.",
         r"\!" | r"\getenv" | r"\setenv" => r"Shell and environment commands are disabled.",
         r"\cd" => r"The working directory is fixed. Use an explicit path.",
         r"\startpipeline" | r"\sendpipeline" | r"\syncpipeline" | r"\endpipeline"

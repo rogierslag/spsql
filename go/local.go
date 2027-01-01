@@ -20,7 +20,9 @@ func refusal(line string) string {
 	switch strings.Fields(line)[0] {
 	case `\;`:
 		return `Send one statement at a time.`
-	case `\gexec`, `\watch`:
+	case `\watch`:
+		return `\watch requires LOCKED.`
+	case `\gexec`:
 		return `Automatic execution is disabled. Use \g with a new query.`
 	case `\!`, `\getenv`, `\setenv`:
 		return `Shell and environment commands are disabled.`

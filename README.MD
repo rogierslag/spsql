@@ -1,6 +1,6 @@
 # spsql
 
-Forget to run `BEGIN;` in psql and your next update can be committed immediately. Both spsql clients refuse that update locally. Even a SELECT requires an explicit transaction.
+Forget to run `BEGIN;` in psql and your next update can be committed immediately. Both spsql clients refuse that update locally. Even a SELECT needs a transaction. For monitoring, `\watch` starts a read-only transaction for each sample.
 
 ## Try it
 
@@ -29,7 +29,7 @@ Only the middle SELECT runs. The rollback removes the table. Both clients show t
 
 | Prompt | What you can do |
 | --- | --- |
-| LOCKED | Enter BEGIN; or switch databases with `\connect`. |
+| LOCKED | Enter `BEGIN;`, monitor a query with `\watch` or switch databases with `\connect`. |
 | TX | Run one supported statement, ROLLBACK; or COMMIT; |
 | FAILED | Enter ROLLBACK; |
 
@@ -64,14 +64,29 @@ The commit code gives you a chance to review database changes. By the time you s
 | Refused in both clients | Why and what to use instead |
 | --- | --- |
 | `\;` | spsql checks the transaction state after each statement. A semicolon can also occur in a string, comment or function body. Finish each statement separately with `;` or `\g`. |
-| `\gexec`, `\watch` | A result cell could supply the next statement, and even a SELECT can have side effects. Review the result and enter the next query yourself. An empty buffer never repeats the previous query. |
+| `\gexec` | A result cell could supply the next statement. Review the result and enter the next query yourself. An empty buffer never repeats the previous query. |
 | `\!`, backticks in command arguments, pipes to programs and COPY with `PROGRAM` | These can run local or server programs. Use `\o` or `\copy` with a local file and run any processing separately. |
 | `\getenv`, `\setenv`, `\cd` | Environment variables can expose credentials or affect later connections. A directory change can redirect a later import or export. Configure the environment before starting spsql and use explicit paths. |
 | `\startpipeline`, `\sendpipeline`, `\syncpipeline`, `\endpipeline`, `\flushrequest`, `\flush`, `\getresults` | A later request could already be on its way when the first one fails. Use separate statements in a script. Both clients wait for PostgreSQL to report the transaction state before sending the next one. |
 | Raw `:name` in SQL and settings such as `AUTOCOMMIT` and `ON_ERROR_ROLLBACK` | Use `:'name'` for a value or `:"name"` for an identifier. Variables cannot change the transaction checks or skip commit confirmation. |
 | `\s` and `HISTFILE` | Earlier queries can contain sensitive values. History stays in memory. Review the current buffer with `\p` and save just that query with `\w file`. |
 
-If you enter `\watch` on a separate line with a query pending, use `\p` to inspect it or `\r` to clear it. If you append `\watch` to the SQL itself, spsql discards the buffer. Neither form sends the query.
+### Monitor a query
+
+At the `LOCKED` prompt, end the query with `\watch` in place of the semicolon. This example checks index builds every two seconds and stops when the query returns no rows.
+
+```sql
+SELECT pid, phase, blocks_done, blocks_total
+FROM pg_catalog.pg_stat_progress_create_index
+WHERE datname = current_database()
+\watch 2 min_rows=1
+```
+
+Use `\watch i=0.5 c=10` to take ten samples with a half-second wait between them. The first runs immediately. The interval defaults to two seconds and accepts 0.001 through 86400 seconds. Use `interval` or `i`, `count` or `c`, and `min_rows` or `m`. Counts and row thresholds must be positive integers. The threshold applies to the number of rows returned. A `SELECT count(*)` without grouping still returns one row when the count is zero.
+
+Each sample runs on the same connection in a fresh `BEGIN READ ONLY` transaction with the usual timeouts. spsql rolls it back before waiting. Press Ctrl+C to stop. A query error also stops the watch. If spsql cannot confirm the transaction state, it disconnects. It never reconnects or repeats a previous query from an empty buffer.
+
+Use a single `SELECT`, `TABLE`, `VALUES` or read-only `WITH` query. The clients conservatively reject unquoted `INTO`, `INSERT`, `UPDATE`, `DELETE` and `MERGE` tokens in SELECT and WITH queries. Check any functions you call before repeating them. PostgreSQL allows some side effects even in a read-only transaction. For example, a session advisory lock survives rollback.
 
 ### Reuse a value in several queries
 

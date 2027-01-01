@@ -51,6 +51,12 @@ pub fn parse(command: &str) -> Option<Options> {
 const POLL: Duration = Duration::from_millis(50);
 
 impl Connection {
+    pub fn monitor_once(&mut self, sql: &str) -> Result<(), String> {
+        let interrupt = Interrupt::install().map_err(|e| e.to_string())?;
+        self.watch_sample(sql, &interrupt)?;
+        Ok(())
+    }
+
     pub fn watch(&mut self, sql: &str, options: Options) -> Result<(), String> {
         let interrupt = Interrupt::install().map_err(|e| e.to_string())?;
         for sample in 1u64.. {

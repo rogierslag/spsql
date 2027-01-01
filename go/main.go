@@ -401,6 +401,30 @@ func run() error {
 		if meta {
 			cmd := strings.Fields(s)[0]
 			arg := strings.TrimSpace(s[len(cmd):])
+			if query := monitorQuery(cmd); query != "" {
+				switch {
+				case state == "TX" && arg == "":
+					if err := exec("", query, nil, output, executeRequest); err != nil {
+						return err
+					}
+				case state == "LOCKED" && arg == "":
+					if err := handleError(monitorOnce(db, query, output)); err != nil {
+						return err
+					}
+				case state == "LOCKED" && strings.Fields(arg)[0] == `\watch`:
+					w, ok := parseWatch(arg)
+					if !ok {
+						failed = true
+						fmt.Fprintln(os.Stderr, `Refused. Invalid \watch options.`)
+					} else if err := handleError(watch(db, query, output, w)); err != nil {
+						return err
+					}
+				default:
+					failed = true
+					fmt.Fprintln(os.Stderr, `Refused. Use a monitor on its own or append \watch while LOCKED.`)
+				}
+				continue
+			}
 			switch cmd {
 			case "\\password":
 				if !interactive {
@@ -548,6 +572,15 @@ func run() error {
 \restrict key | \unrestrict key  Disable or restore backslash commands
 \set name [value] | \unset name  Set or remove a user variable
 \prompt [message] name  Read a variable interactively
+\activity  Running queries, duration and waits
+\locks  Blocked sessions and their blockers
+\progress  Maintenance, COPY and backup progress
+\transactions  Open transactions, oldest first
+\replication  WAL senders and replication lag
+\connections  Client connections by database, role and application
+\sizes  20 largest user tables and indexes
+\vacuum  Dead rows and recent vacuum and analyze times
+Append \watch [options] to any monitor while LOCKED
 \watch [seconds] [count=N] [min_rows=N]  Repeat a read-only query while LOCKED
 \gset [prefix]  Store one result row in variables
 \g  Execute the query buffer

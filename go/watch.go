@@ -58,6 +58,13 @@ func parseWatch(command string) (watchOptions, bool) {
 	return w, true
 }
 
+func monitorOnce(db *pgconn.PgConn, sql string, output outputOptions) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	_, err := watchSample(ctx, db, sql, output)
+	return err
+}
+
 func watch(db *pgconn.PgConn, sql string, output outputOptions, w watchOptions) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()

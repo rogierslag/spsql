@@ -29,7 +29,7 @@ Only the middle SELECT runs. The rollback removes the table. Both clients show t
 
 | Prompt | What you can do |
 | --- | --- |
-| LOCKED | Enter `BEGIN;`, monitor a query with `\watch` or switch databases with `\connect`. |
+| LOCKED | Enter `BEGIN;`, run a [monitoring shortcut](#inspect-database-activity), monitor a query with `\watch` or switch databases with `\connect`. |
 | TX | Run one supported statement, ROLLBACK; or COMMIT; |
 | FAILED | Enter ROLLBACK; |
 
@@ -87,6 +87,30 @@ Use `\watch i=0.5 c=10` to take ten samples with a half-second wait between them
 Each sample runs on the same connection in a fresh `BEGIN READ ONLY` transaction with the usual timeouts. spsql rolls it back before waiting. Press Ctrl+C to stop. A query error also stops the watch. If spsql cannot confirm the transaction state, it disconnects. It never reconnects or repeats a previous query from an empty buffer.
 
 Use a single `SELECT`, `TABLE`, `VALUES` or read-only `WITH` query. The clients conservatively reject unquoted `INTO`, `INSERT`, `UPDATE`, `DELETE` and `MERGE` tokens in SELECT and WITH queries. Check any functions you call before repeating them. PostgreSQL allows some side effects even in a read-only transaction. For example, a session advisory lock survives rollback.
+
+### Inspect database activity
+
+Run a shortcut on its own for one sample. To see which sessions are blocked and wait for the last blocker to clear, use the second line.
+
+```text
+\locks
+\locks \watch 1 m=1
+```
+
+| Command | What it shows |
+| --- | --- |
+| `\activity` | Other active queries, their duration, wait events and the first 200 characters of SQL. |
+| `\locks` | One row per blocked session and blocking PID, including the blocker’s state. The duration is the age of the blocked query. |
+| `\progress` | Vacuum, analyze, index builds, cluster, COPY and base backup progress. Counters describe the current operation or phase. A total can be unknown. |
+| `\transactions` | Other open transactions, oldest first, with the time spent in the current state. |
+| `\replication` | WAL senders, sync state, bytes sent but not yet replayed, and write, flush and replay lag. |
+| `\connections` | Client connections grouped by database, role and application, including this connection. |
+| `\sizes` | The 20 largest user tables and indexes in this database, ranked separately as objects. |
+| `\vacuum` | Estimated live and dead rows per user table in this database and the last manual and automatic vacuum and analyze times. |
+
+At `LOCKED`, each shortcut uses a fresh read-only transaction. Append `\watch` on the same line to repeat it, for example `\progress \watch i=2 c=30`. Inside an existing transaction, a single sample uses that transaction and may show cached statistics. The shortcuts leave unfinished SQL alone. After a transaction error, roll back first.
+
+PostgreSQL limits what you can see about other sessions. Check the SQL in `\activity` before sharing output. It can contain sensitive values. For work in other databases, `\progress` shows relation OIDs because names can only be resolved locally.
 
 ### Reuse a value in several queries
 

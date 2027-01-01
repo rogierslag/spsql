@@ -30,6 +30,8 @@ func refusal(line string) string {
 		return `The working directory is fixed. Use an explicit path.`
 	case `\startpipeline`, `\sendpipeline`, `\syncpipeline`, `\endpipeline`, `\flushrequest`, `\flush`, `\getresults`:
 		return `Pipelines are disabled. Wait for each statement to finish.`
+	case `\encoding`:
+		return "Only UTF8 is supported."
 	case `\s`:
 		return `History stays in memory. Use \w to save the current query.`
 	default:
@@ -42,6 +44,12 @@ func (o *outputOptions) local(command, arg string) bool {
 		return false
 	}
 	switch command {
+	case "\\encoding":
+		if arg == "" {
+			fmt.Println("UTF8")
+		} else if !strings.EqualFold(arg, "UTF8") {
+			return false
+		}
 	case "\\copyright":
 		if arg != "" {
 			return false

@@ -1,6 +1,17 @@
 use crate::options::Output;
 use std::io::{self, IsTerminal};
 
+pub fn escape_controls(text: &str) -> String {
+    text.chars().fold(String::new(), |mut s, c| {
+        if c.is_control() {
+            s.extend(c.escape_debug())
+        } else {
+            s.push(c)
+        }
+        s
+    })
+}
+
 pub fn refusal(line: &str) -> &'static str {
     match line.split_whitespace().next().unwrap() {
         r"\;" => r"Send one statement at a time.",
@@ -12,6 +23,7 @@ pub fn refusal(line: &str) -> &'static str {
         | r"\flushrequest" | r"\flush" | r"\getresults" => {
             r"Pipelines are disabled. Wait for each statement to finish."
         }
+        r"\encoding" => "Only UTF8 is supported.",
         r"\s" => r"History stays in memory. Use \w to save the current query.",
         _ => r"Unsupported command or arguments. Use \? for help.",
     }
@@ -46,6 +58,8 @@ impl Output {
             return false;
         }
         match command {
+            r"\encoding" if arg.is_empty() => println!("UTF8"),
+            r"\encoding" if arg.eq_ignore_ascii_case("UTF8") => (),
             "\\copyright" if arg.is_empty() => {
                 print!("{}", include_str!("../../go/postgres-copyright.txt"))
             }

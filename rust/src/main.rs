@@ -12,6 +12,7 @@ mod variables;
 mod watch;
 mod wire;
 use scan::Scanner;
+mod crosstab;
 mod db;
 use rustyline::{DefaultEditor, error::ReadlineError};
 use std::{
@@ -302,7 +303,7 @@ fn run(status: &mut i32) -> Result<(), Box<dyn std::error::Error>> {
             && catalog.is_none()
             && command.split_whitespace().next() != Some(r"\gset")
             && !(state == "LOCKED" && command.split_whitespace().next() == Some(r"\watch"))
-            && !matches!(command, "\\g" | "\\gx" | "\\gdesc")
+            && !matches!(command, "\\g" | "\\gx" | "\\gdesc" | "\\crosstabview")
         {
             if let Some(target) = connect_command(command) {
                 let problem = if state != "LOCKED" || !pending.is_empty() {
@@ -340,6 +341,11 @@ fn run(status: &mut i32) -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
             match command {
+                r"\s" => {
+                    for entry in editor.history() {
+                        println!("{}", local::escape_controls(entry));
+                    }
+                }
                 "\\q" | "\\quit" => break,
                 "\\r" | "\\reset" => {
                     pending.clear();
@@ -369,6 +375,9 @@ fn run(status: &mut i32) -> Result<(), Box<dyn std::error::Error>> {
 \watch [seconds] [count=N] [min_rows=N]  Repeat a read-only query while LOCKED
 \gset [prefix]  Store one result row in variables
 \g  Execute the query buffer
+\encoding [UTF8]  Show or confirm UTF8
+\s  Show interactive session history
+\crosstabview  Pivot the query buffer by row, column and value
 \gx  Execute the query buffer with expanded output once
 \bind [value ...]  Bind text values to the current query, then use \g or \gx
 \parse name  Prepare the current query without running it
@@ -434,6 +443,7 @@ Append S for system objects, + for details, x for one expanded result
         let mut prefix = None;
         let mut watching = None;
         let mut describe = false;
+        let mut pivot = false;
         let mut expanded = catalog.as_ref().is_some_and(|request| request.expanded);
         let (sql, params, current) = if let Some(catalog::Request { sql, params, .. }) = catalog {
             // Leave unfinished input alone and use the normal SQL guard below.
@@ -486,6 +496,7 @@ Append S for system objects, + for details, x for one expanded result
                         prefix = Some(suffix[r"\gset".len()..].trim().to_owned())
                     }
                     "\\g" => (),
+                    r"\crosstabview" => pivot = true,
                     "\\gx" => expanded = true,
                     "\\gdesc" => describe = true,
                     suffix => {
@@ -615,8 +626,12 @@ Append S for system objects, + for details, x for one expanded result
             ("TX", _) if describe && current.allowed() => db.describe(&sql)?,
             ("TX", _) if current.allowed() => {
                 let previous = db.output.expanded;
-                db.output.expanded |= expanded;
-                db.execute(&sql, &params)?;
+                db.output.expanded = !pivot && (previous || expanded);
+                if pivot {
+                    db.request(&sql, &params, wire::Request::Crosstab)?;
+                } else {
+                    db.execute(&sql, &params)?;
+                }
                 db.output.expanded = previous;
             }
             _ => {

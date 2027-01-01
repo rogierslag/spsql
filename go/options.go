@@ -18,6 +18,7 @@ type action struct {
 }
 
 type outputOptions struct {
+	pivot                         *crosstab
 	file                          *os.File
 	title                         string
 	null                          *string

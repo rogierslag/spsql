@@ -559,6 +559,65 @@ ROLLBACK;
     assert result.returncode and "Refused" in result.stderr and result.stdout == "space db\n", result
 
 
+def check_session_commands(binary):
+    def run(script, *args):
+        return sp.run([binary, "-qA", *args], input=script, text=True, capture_output=True, timeout=15)
+
+    result = run(r"""\encoding
+\encoding UTF8
+\encoding LATIN1
+BEGIN;
+SELECT 40
+\s
+\encoding
++ 2;
+ROLLBACK;
+""", "-t")
+    assert result.returncode == 1 and "Only UTF8" in result.stderr, result
+    assert result.stdout == "UTF8\nUTF8\n42\n", result
+
+    result = run(r"""BEGIN;
+SELECT * FROM (VALUES ('NL','Feb',2), ('BE','Jan',3), ('NL','Jan',1)) AS sales(country,month,total)
+\crosstabview
+SELECT 1 AS ordinary;
+ROLLBACK;
+""")
+    assert result.returncode == 0, result
+    assert result.stdout == "country|Feb|Jan\nNL|2|1\nBE||3\n(2 rows)\nordinary\n1\n(1 row)\n", result
+
+    result = run(r"""BEGIN \crosstabview
+SELECT 1,2,3 \crosstabview extra
+COMMIT AND CHAIN \crosstabview
+COMMIT \crosstabview
+ROLLBACK \crosstabview
+""")
+    assert result.returncode == 1 and not result.stdout, result
+    for message in ["Unsupported command", "Unsupported statement", "Commit cancelled"]:
+        assert message in result.stderr, result
+
+    result = run(r"""SELECT 1,2,3 \crosstabview
+BEGIN;
+\crosstabview
+SELECT 1,2 \crosstabview
+VALUES (1,2,NULL),(1,2,3) \crosstabview
+SELECT 1,i,i FROM generate_series(1,5000) i \crosstabview
+SELECT i,i%100,i FROM generate_series(1,2000) i \crosstabview
+SELECT i,1,repeat('x',10000) FROM generate_series(1,1000) i \crosstabview
+SELECT 'still active';
+SELECT 1,i,1/(i-5000) FROM generate_series(1,5000) i \crosstabview
+SELECT 'blocked';
+ROLLBACK;
+BEGIN;
+SELECT 'recovered';
+ROLLBACK;
+""", "-t")
+    assert result.returncode == 1 and result.stdout == "still active\nrecovered\n", result
+    for message in ["Use BEGIN", "Query buffer is empty", "exactly three columns",
+                    "duplicate crosstab cell", "8 MiB", "division by zero", "Use ROLLBACK"]:
+        assert message in result.stderr, result
+    assert result.stderr.count("100000 cells") == 2, result
+
+
 def check_query_buffer(binary):
     def run(script):
         return sp.run([binary, "-qAt"], input=script, text=True, capture_output=True, timeout=10)
@@ -617,7 +676,7 @@ ROLLBACK;
     assert statements.count(b"INSERT INTO checks VALUES (91)") == 1 and b"forbidden_" not in statements, statements
     assert query("SELECT count(*) FROM checks") == "0"
 
-    for command in [r"\g", r"\gx", r"\gdesc"]:
+    for command in [r"\g", r"\gx", r"\gdesc", r"\crosstabview"]:
         result = run(f"BEGIN;\nSELECT 1; SELECT 2 {command}\nSELECT 3 \\gdesc\n\\dt\nROLLBACK;\n")
         assert result.returncode and not result.stdout and result.stderr.count("Use ROLLBACK") == 2, result
 
@@ -1662,6 +1721,7 @@ for binary in clients:
     check_scripts(binary)
     check_variables(binary)
     check_bindings(binary)
+    check_session_commands(binary)
     check_query_buffer(binary)
     check_catalog(binary)
     check_switch(binary)

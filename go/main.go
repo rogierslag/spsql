@@ -89,8 +89,11 @@ func run() error {
 	interactive := terminalInput && !batch
 	output.hideLimits = batch || output.quiet || (output.unaligned && !interactive)
 	output.raw = output.unaligned && !readline.IsTerminal(int(os.Stdout.Fd()))
+	// readline has no iterator. Mirror only entries saved to the editor.
+	const historyLimit = 100
+	var history []string
 	if terminalInput && (interactive || !stdinSQL) {
-		terminal, err := readline.NewEx(&readline.Config{DisableAutoSaveHistory: true, HistoryLimit: 100})
+		terminal, err := readline.NewEx(&readline.Config{DisableAutoSaveHistory: true, HistoryLimit: historyLimit})
 		if err != nil {
 			return err
 		}
@@ -107,6 +110,12 @@ func run() error {
 					terminal.SaveHistory("")
 				} else {
 					terminal.SaveHistory(line)
+					if len(history) == 0 || history[len(history)-1] != line {
+						history = append(history, line)
+						if len(history) > historyLimit {
+							history = history[1:]
+						}
+					}
 				}
 			}
 			return line, e
@@ -220,6 +229,10 @@ func run() error {
 			lastError = "Password change failed."
 			fmt.Fprintln(os.Stderr, lastError)
 			return nil
+		}
+		if err == nil && output.pivot != nil && output.pivot.problem != "" {
+			failed = true
+			fmt.Fprintln(os.Stderr, "Refused.", output.pivot.problem)
 		}
 		return handleError(err)
 	}
@@ -486,7 +499,7 @@ func run() error {
 		if meta {
 			catalog = catalogQuery(s)
 		}
-		if meta && catalog == nil && strings.Fields(s)[0] != "\\gset" && !(state == "LOCKED" && strings.Fields(s)[0] == `\watch`) && s != "\\g" && s != "\\gx" && s != "\\gdesc" {
+		if meta && catalog == nil && strings.Fields(s)[0] != "\\gset" && !(state == "LOCKED" && strings.Fields(s)[0] == `\watch`) && s != "\\g" && s != "\\gx" && s != "\\gdesc" && s != "\\crosstabview" {
 			if target, connect := connectCommand(s); connect {
 				var problem string
 				switch {
@@ -523,6 +536,10 @@ func run() error {
 			}
 			args := strings.Fields(s)
 			switch s {
+			case "\\s":
+				for _, entry := range history {
+					fmt.Println(escapeControls(entry))
+				}
 			case "\\q", "\\quit":
 				return finish()
 			case "\\r", "\\reset":
@@ -551,6 +568,9 @@ func run() error {
 \watch [seconds] [count=N] [min_rows=N]  Repeat a read-only query while LOCKED
 \gset [prefix]  Store one result row in variables
 \g  Execute the query buffer
+\encoding [UTF8]  Show or confirm UTF8
+\s  Show interactive session history
+\crosstabview  Pivot the query buffer by row, column and value
 \gx  Execute the query buffer with expanded output once
 \bind [value ...]  Bind text values to the current query, then use \g or \gx
 \parse name  Prepare the current query without running it
@@ -608,7 +628,7 @@ Append S for system objects, + for details, x for one expanded result
 			}
 			continue
 		}
-		var capture bool
+		var capture, pivot bool
 		var watching string
 		var prefix string
 		describe := false
@@ -659,6 +679,8 @@ Append S for system objects, + for details, x for one expanded result
 				} else {
 					switch suffix {
 					case "\\g":
+					case "\\crosstabview":
+						pivot = true
 					case "\\gx":
 						format.expanded = true
 					case "\\gdesc":
@@ -815,6 +837,10 @@ Append S for system objects, + for details, x for one expanded result
 				fmt.Fprintln(os.Stderr, "Refused. Unsupported statement.")
 				continue
 			}
+			if pivot {
+				format.pivot = &crosstab{}
+				format.expanded = false
+			}
 		}
 		mode := executeRequest
 		if describe {
@@ -829,6 +855,18 @@ Append S for system objects, + for details, x for one expanded result
 			}
 		}
 	}
+}
+
+func escapeControls(text string) string {
+	var escaped strings.Builder
+	for _, c := range text {
+		if unicode.IsControl(c) {
+			escaped.WriteString(safe(string(c)))
+		} else {
+			escaped.WriteRune(c)
+		}
+	}
+	return escaped.String()
 }
 
 func safe(s string) string {
@@ -876,15 +914,7 @@ func execute(db *pgconn.PgConn, name, sql string, params [][]byte, output output
 		if !output.raw && !(output.file != nil && output.unaligned) {
 			if csv {
 				// Preserve CSV punctuation while escaping terminal controls.
-				var escaped strings.Builder
-				for _, c := range text {
-					if unicode.IsControl(c) {
-						escaped.WriteString(safe(string(c)))
-					} else {
-						escaped.WriteRune(c)
-					}
-				}
-				text = escaped.String()
+				text = escapeControls(text)
 			} else {
 				text = safe(text)
 			}
@@ -898,10 +928,15 @@ func execute(db *pgconn.PgConn, name, sql string, params [][]byte, output output
 		}
 	}
 	fields := result.FieldDescriptions()
-	if !hidden && !output.tuples && len(fields) > 0 && !csv && output.title != "" {
+	pivot := output.pivot
+	if pivot != nil && len(fields) != 3 {
+		pivot.problem = "crosstab requires exactly three columns"
+	}
+	showTitle := !hidden && !output.tuples && len(fields) > 0 && !csv && output.title != ""
+	if pivot == nil && showTitle {
 		fmt.Fprintln(out, output.title)
 	}
-	if !hidden && !output.tuples && !output.expanded && len(fields) > 0 {
+	if pivot == nil && !hidden && !output.tuples && !output.expanded && len(fields) > 0 {
 		for i, f := range fields {
 			field(i, f.Name)
 		}
@@ -910,6 +945,10 @@ func execute(db *pgconn.PgConn, name, sql string, params [][]byte, output output
 	var rows int
 	for result.NextRow() {
 		if hidden {
+			continue
+		}
+		if pivot != nil {
+			pivot.add(result.Values())
 			continue
 		}
 		rows++
@@ -943,6 +982,18 @@ func execute(db *pgconn.PgConn, name, sql string, params [][]byte, output output
 	*commandTag = tag.String()
 	if err != nil {
 		return errors.Join(err, out.Flush())
+	}
+	if pivot != nil {
+		if pivot.problem != "" {
+			return nil
+		}
+		if showTitle {
+			fmt.Fprintln(out, output.title)
+		}
+		rows = len(pivot.rows.labels)
+		if err := pivot.print(fields[0].Name, output, startRecord, field, finishRecord); err != nil {
+			return err
+		}
 	}
 	// A SELECT can return rows without columns.
 	if !hidden && output.unaligned && (len(fields) > 0 || tag.Select()) {

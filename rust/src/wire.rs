@@ -19,12 +19,18 @@ use std::{
 #[derive(Clone, Copy, PartialEq)]
 pub enum Request<'a> {
     Execute,
+    Crosstab,
     Describe,
     Prepare(&'a str),
     Named(&'a str),
     Close(&'a str),
     Internal,
     Password,
+}
+
+pub enum Capture<'a> {
+    Variables(&'a mut crate::variables::Capture),
+    Pivot(&'a mut crate::crosstab::Crosstab),
 }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -239,7 +245,7 @@ impl Wire {
         format: &crate::options::Output,
         request: Request<'_>,
         mut copy: Option<&mut crate::files::Transfer>,
-        mut capture: Option<&mut crate::variables::Capture>,
+        mut capture: Option<Capture<'_>>,
     ) -> Result<Option<String>> {
         let mut buf = BytesMut::new();
         let describe = request == Request::Describe;
@@ -250,7 +256,11 @@ impl Wire {
                 frontend::parse("", sql, [], &mut buf)?;
                 frontend::describe(b'S', "", &mut buf)?;
             }
-            Request::Execute | Request::Password | Request::Internal | Request::Named(_) => {
+            Request::Execute
+            | Request::Password
+            | Request::Crosstab
+            | Request::Internal
+            | Request::Named(_) => {
                 let name = if let Request::Named(name) = request {
                     name
                 } else {
@@ -286,7 +296,7 @@ impl Wire {
         self.socket.flush()?;
         let mut out = io::BufWriter::new(format.writer());
         let mut tag = None;
-        let hidden = capture.is_some()
+        let hidden = matches!(capture, Some(Capture::Variables(_)))
             || copy.is_some()
             || request == Request::Internal
             || format.hide_limits && sql == crate::TRANSACTION_LIMITS;
@@ -308,14 +318,7 @@ impl Wire {
                     text
                 } else {
                     // Preserve CSV punctuation while escaping terminal controls.
-                    escaped = text.chars().fold(String::new(), |mut s, c| {
-                        if c.is_control() {
-                            s.extend(c.escape_debug())
-                        } else {
-                            s.push(c)
-                        }
-                        s
-                    });
+                    escaped = crate::local::escape_controls(text);
                     &escaped
                 };
                 if text == r"\." || text.contains([',', '"', '\r', '\n']) {
@@ -355,7 +358,18 @@ impl Wire {
                     tag = Some(String::new());
                 }
                 Message::RowDescription(row) => {
-                    if let Some(rowset) = capture.as_mut() {
+                    if let Some(Capture::Pivot(pivot)) = capture.as_mut() {
+                        let mut fields = row.fields();
+                        if let Some(first) = fields.next()?
+                            && fields.count()? == 2
+                        {
+                            pivot.header(first.name());
+                        } else {
+                            pivot.problem = Some("crosstab requires exactly three columns");
+                        }
+                        continue;
+                    }
+                    if let Some(Capture::Variables(rowset)) = capture.as_mut() {
                         let mut fields = row.fields();
                         while let Some(field) = fields.next()? {
                             rowset.names.push(field.name().to_owned());
@@ -390,7 +404,23 @@ impl Wire {
                     }
                 }
                 Message::DataRow(row) => {
-                    if let Some(rowset) = capture.as_mut() {
+                    if let Some(Capture::Pivot(pivot)) = capture.as_mut() {
+                        // Keep reading through ReadyForQuery even after a local limit.
+                        if pivot.problem.is_none() {
+                            let mut ranges = row.ranges();
+                            let mut values = [None; 3];
+                            for value in &mut values {
+                                if let Some(range) =
+                                    ranges.next()?.ok_or("missing crosstab field")?
+                                {
+                                    *value = Some(std::str::from_utf8(&row.buffer()[range])?);
+                                }
+                            }
+                            pivot.add(values);
+                        }
+                        continue;
+                    }
+                    if let Some(Capture::Variables(rowset)) = capture.as_mut() {
                         rowset.rows += 1;
                         if rowset.rows == 1 {
                             let mut ranges = row.ranges();
@@ -446,6 +476,34 @@ impl Wire {
                 }
                 Message::CommandComplete(done) => {
                     tag = Some(done.tag()?.to_owned());
+                    if let Some(Capture::Pivot(pivot)) = capture.as_mut() {
+                        has_fields = true;
+                        let mut show_title = !format.tuples && !csv && !format.title.is_empty();
+                        rows = pivot.render(format, |line| {
+                            if show_title {
+                                writeln!(out, "{}", format.title)?;
+                                show_title = false;
+                            }
+                            if pending_record {
+                                out.write_all(format.record_separator.as_bytes())?;
+                            }
+                            for (i, text) in line.iter().enumerate() {
+                                if i > 0 {
+                                    out.write_all(separator.as_bytes())?;
+                                }
+                                field_text(&mut out, text)?;
+                            }
+                            if custom {
+                                pending_record = true;
+                            } else {
+                                writeln!(out)?;
+                            }
+                            Ok(())
+                        })?;
+                        if pivot.problem.is_some() {
+                            continue;
+                        }
+                    }
                     if !hidden && has_fields && format.unaligned {
                         let end = if custom && format.record_separator == "\0" {
                             "\0"

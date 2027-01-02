@@ -1,4 +1,4 @@
-.PHONY: all go rust test
+.PHONY: all go rust test test-local
 all: go rust
 
 go:
@@ -11,4 +11,7 @@ rust:
 	cp "$${CARGO_TARGET_DIR:-rust/target}/release/spsql-rust" bin/
 
 test: all
+	bash tests/endpoints.sh
+
+test-local: all
 	bash tests/test.sh

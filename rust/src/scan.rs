@@ -74,9 +74,23 @@ impl Scanner {
         interactive: bool,
         refs: &mut Vec<usize>,
     ) -> (bool, usize) {
+        self.scan_tokens(line, interactive, refs, None)
+    }
+    pub fn scan_tokens(
+        &mut self,
+        line: &str,
+        interactive: bool,
+        refs: &mut Vec<usize>,
+        mut starts: Option<&mut Vec<usize>>,
+    ) -> (bool, usize) {
         let b = line.as_bytes();
         let mut i = 0;
         while i < b.len() {
+            if let Some(offsets) = &mut starts
+                && !self.open()
+            {
+                offsets.push(i);
+            }
             let c = b[i];
             let next = b.get(i + 1).copied().unwrap_or(0);
             if self.depth > 0 {

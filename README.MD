@@ -59,6 +59,39 @@ Use the following commands on their own line at the prompt or on stdin. The `-c`
 
 These commands work in every transaction state. Unknown commands and unsupported arguments such as `\x auto` fail without sending SQL.
 
+### Complete SQL with Tab
+
+Press Tab at the SQL prompt to insert a match. If several names match, both clients extend the common prefix and show the alternatives. Tab never submits the query. SQL keywords and backslash commands are local. In `LOCKED`, the only suggested SQL statement is `BEGIN`. In `FAILED`, it is `ROLLBACK`.
+
+In `TX`, both clients use the PostgreSQL 19 grammar to suggest keywords at the cursor. For example, Tab after `ORDER BY id NULLS` offers `FIRST` and `LAST`. The grammar stays the same on older servers, so a suggestion can require a newer PostgreSQL version. The usual [spsql restrictions](#which-psql-commands-does-spsql-refuse) still apply.
+
+Try these examples with a table called `public.orders` and an enum column called `status` with a value of `pending`.
+
+| Type this, then press Tab | What spsql completes |
+| --- | --- |
+| `SELECT * FROM public.ord` | `public.orders` |
+| `SELECT * FROM public.orders AS o WHERE o.sta` | `o.status` |
+| `SELECT * FROM orders ORDER BY sta` | `status` |
+| `SELECT row_number() OVER (PART` | `PARTITION` |
+| `WITH recent AS (SELECT id FROM orders) SELECT * FROM rec` | `recent` |
+| `DELETE FROM orders RET` | `RETURNING` |
+| `MERGE INTO ord` | `orders` |
+| `CREATE INDEX orders_idx ON orders (sta` | `status` |
+| `ALTER TABLE orders ALTER COLUMN sta` | `status` |
+| `GRANT SELECT ON TABLE ord` | `orders` |
+| `SHOW search_pa` | `search_path` |
+| `INSERT INTO orders (id, sta` | `status`, skipping columns already listed |
+| `INSERT INTO orders (id, status) VALUES (42, 'pen` | `'pending'`, including the closing quote |
+| `UPDATE orders SET status = pen` | `'pending'`, including both quotes |
+
+Unlike psql 18, spsql also suggests columns after each comma in an `INSERT` column list. It uses that list to match values to columns in each row. Enum completion also works in simple assignments, comparisons and `IN` lists. Other strings, dollar-quoted bodies and comments stay untouched.
+
+Use the search path or specify a schema. Start a mixed-case name with `"`. Qualify columns when joining tables. In `JOIN … USING` with two tables, Tab suggests columns present in both. For simple CTEs and derived tables, spsql recognizes projected names, aliases and `SELECT *` from a single table. It cannot infer every output name or type in a nested query.
+
+Depending on the clause, Tab can also suggest functions, procedures, types, indexes, constraints, triggers, roles, schemas, databases, settings, prepared statements and cursors. If the SQL before the cursor is incomplete in an unexpected place, completion may have no suggestions.
+
+Each lookup reads the PostgreSQL catalogs on the current connection. It never samples table data or reuses results after a role or database change. Both clients skip names with control characters and omit catalog results when there are more than 100 matches. Enum labels are filtered locally, so the limit applies to the whole enum. If a lookup fails, the query stays in the editor. In `FAILED`, press Ctrl-C to clear it and enter `ROLLBACK;`.
+
 ### Which psql commands does spsql refuse?
 
 The commit code gives you a chance to review database changes. By the time you see it, a shell command could already have overwritten a file. Rolling back won't restore it.
@@ -476,6 +509,8 @@ Push a tag in the form `vMAJOR.MINOR.PATCH`, for example `v0.1.0`. The tag sets 
 ## Build and test
 
 Run `make go` with Go 1.27.5 or newer, or `make rust` with stable Rust 1.98 or newer, Cargo and a C compiler for ring. Run `make` to build both in bin/.
+
+Both clients embed [the completion table](go/grammar.txt). Normal builds need no parser generator. To regenerate the table, check out PostgreSQL at `REL_19_0` and run `python3 tools/completion_grammar.py /path/to/postgres/src` from this repository with Bison 3.8.2 on `PATH`. The table contains grammar transitions and keyword metadata. Only the interactive editor uses it.
 
 Run `make test` as a regular user with Python 3, `openssl`, `curl` and `jq`. It looks up the oldest and newest supported PostgreSQL majors and runs both clients against the latest patch of each. Install both versions using Homebrew on macOS or the versioned PostgreSQL packages on Debian or Ubuntu.
 

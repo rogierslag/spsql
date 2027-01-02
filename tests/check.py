@@ -1613,6 +1613,228 @@ def check_streaming(binary):
     print(binary.name, "streams results")
 
 
+def check_completion(binary):
+    import fcntl
+    import pty
+    import struct
+    import termios
+
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 240, 0, 0))
+    log = root / "log"
+    start = log.stat().st_size
+    output = b""
+
+    def expect(marker):
+        nonlocal output
+        deadline = time.monotonic() + 5
+        while marker not in output:
+            wait = deadline - time.monotonic()
+            assert wait > 0 and select.select([master], [], [], wait)[0], (marker, output[-800:])
+            output += os.read(master, 8192)
+        before, output = output.split(marker, 1)
+        assert b"unsafe_name\x1b[2J" not in before
+        return before
+
+    def send(line, marker):
+        os.write(master, line + b"\r")
+        expect(marker)
+
+    def buffer(line, expected):
+        if binary.name == "spsql-rust":
+            expected = expected.replace(b"'", b"\\'")
+        send(line, b"... ")
+        send(b"\\p", b"\n" + expected.replace(b'"', b'\\"') + b"\r")
+        expect(b"... ")
+        send(b"\\r", b"[TX]>")
+
+    env = dict(os.environ, TERM="xterm", PGOPTIONS="-c log_statement=all")
+    try:
+        with sp.Popen([binary], stdin=slave, stdout=slave, stderr=slave, env=env) as p:
+            try:
+                expect(b"[LOCKED]>")
+                os.write(master, b"SELECT * FROM checks\t\x03")
+                expect(b"[LOCKED]>")
+                send(b"BEG\t;", b"[TX]>")
+                assert b"spsql completion" not in log.read_bytes()[start:]
+                send(b"CREATE TYPE tab_state AS ENUM ('pending', 'it''s done');", b"\nCREATE TYPE\r")
+                send(b'CREATE TABLE tab_orders (id int, status tab_state, "Odd ""Name" text, "select" int);', b"\nCREATE TABLE\r")
+                send(b"CREATE VIEW tab_other AS SELECT 1 AS x, 2 AS id;", b"\nCREATE VIEW\r")
+                send(b"CREATE INDEX orders_status_idx ON tab_orders (status);", b"\nCREATE INDEX\r")
+                send(b"ALTER TABLE tab_orders ADD CONSTRAINT positive_id CHECK (id > 0);", b"\nALTER TABLE\r")
+                send(b"PREPARE show_orders AS SELECT id FROM tab_orders;", b"\nPREPARE\r")
+                send(b"DECLARE orders_cursor CURSOR FOR SELECT id FROM tab_orders;", b"\nDECLARE CURSOR\r")
+                # A truncated result must not produce a misleading common prefix.
+                send(b"DO $$ BEGIN EXECUTE 'CREATE TABLE many_columns (' || "
+                     b"(SELECT string_agg('number_' || i || '_item int', ',') FROM generate_series(1,101) i)"
+                     b" || ')'; END $$;", b"\nDO\r")
+                buffer(b"SELECT * FROM many_columns WHERE num\t", b"SELECT * FROM many_columns WHERE num")
+                buffer(b"SELECT * FROM many_columns WHERE number_101\t",
+                       b"SELECT * FROM many_columns WHERE number_101_item")
+                # A catalog name must never be able to write a terminal escape sequence.
+                send(b"DO $$ BEGIN EXECUTE format('CREATE TABLE %I (id int)', "
+                     b"'unsafe_name' || chr(27) || '[2J'); END $$;", b"\nDO\r")
+                buffer(b"SELECT * FROM unsafe_na\t", b"SELECT * FROM unsafe_na")
+                # Each pair is an unfinished statement and the replacement at its cursor.
+                for line, replacement in [
+                    ("SELECT * FROM tab_orders JOIN tab_other USING (i", "id"),
+                    ("SELECT * FROM tab_orders WHERE jsonb_array_len", "jsonb_array_length"),
+                    ("EXECUTE show_ord", "show_orders"),
+                    ("FETCH NEXT FROM orders_cur", "orders_cursor"),
+                    ("REINDEX INDEX orders_status_i", "orders_status_idx"),
+                    ("ALTER TABLE tab_orders DROP CONSTRAINT positive_i", "positive_id"),
+                    ("SELECT 1 FR", "FROM"),
+                    ("SELECT CASE WHEN true TH", "THEN"),
+                    ("SELECT row_number() OVER (PART", "PARTITION"),
+                    ("SELECT * FROM tab_orders WHERE id IS NOT NU", "NULL"),
+                    ("SELECT * FROM tab_orders WHERE id NOT BET", "BETWEEN"),
+                    ("SELECT * FROM tab_orders GROUP BY sta", "status"),
+                    ("SELECT * FROM tab_orders GROUP BY id HAV", "HAVING"),
+                    ("SELECT * FROM tab_orders HAVING max(sta", "status"),
+                    ("SELECT * FROM tab_orders ORDER BY id NU", "NULLS"),
+                    ("SELECT * FROM tab_orders ORDER BY id NULLS FI", "FIRST"),
+                    ("SELECT * FROM tab_orders WHERE EXISTS (SELECT * FROM tab_oth", "tab_other"),
+                    ("WITH q AS (SELECT * FROM tab_other) SELECT * FROM tab_orders WHERE sta", "status"),
+                    ("WITH recent AS (SELECT id FROM tab_orders) SELECT * FROM rec", "recent"),
+                    ("WITH recent AS (SELECT status AS state FROM tab_orders) SELECT * FROM recent WHERE sta", "state"),
+                    ("WITH recent AS (SELECT * FROM tab_orders) SELECT * FROM recent r WHERE r.sta", "status"),
+                    ("SELECT * FROM (SELECT id AS item_id FROM tab_orders) v WHERE v.ite", "item_id"),
+                    ("SELECT * FROM tab_orders WHERE id >= 123.45 AND sta", "status"),
+                    ("SELECT * FROM tab_orders WHERE status IN ('pending', 'it", "'it''s done'"),
+                    ("SELECT * FROM tab_orders WHERE EXISTS (SELECT 1 FROM tab_other) AND sta", "status"),
+                    ("SELECT 1 UNION ALL SELECT * FROM tab_orders WHERE sta", "status"),
+                    ("SELECT pg_catalog.jsonb_array_len", "jsonb_array_length"),
+                    ("UPDATE tab_orders SET id = 1, sta", "status"),
+                    ("UPDATE tab_orders SET id = 1 RET", "RETURNING"),
+                    ("DELETE FROM tab_orders RET", "RETURNING"),
+                    ("DELETE FROM tab_orders USING tab_oth", "tab_other"),
+                    ("DELETE FROM tab_orders WHERE status IN ('pe", "'pending'"),
+                    ("MERGE INTO tab_ord", "tab_orders"),
+                    ("MERGE INTO tab_orders o USING tab_oth", "tab_other"),
+                    ("MERGE INTO tab_orders o USING tab_other v ON o.id = v.x WHEN MATCHED TH", "THEN"),
+                    ("INSERT INTO tab_orders (id) VALUES (1) ON CON", "CONFLICT"),
+                    ("INSERT INTO tab_orders (id) VALUES (1) ON CONFLICT (sta", "status"),
+                    ("INSERT INTO tab_orders (id) VALUES (1) RETURNING sta", "status"),
+                    ("EXPLAIN (VER", "VERBOSE"),
+                    ("EXPLAIN ANALYZE SELECT * FROM tab_ord", "tab_orders"),
+                    ("CREATE MAT", "MATERIALIZED"),
+                    ("CREATE INDEX idx ON tab_orders (sta", "status"),
+                    ("CREATE INDEX idx ON tab_orders USING btr", "btree"),
+                    ("CREATE TABLE t (s tab_st", "tab_state"),
+                    ("ALTER TABLE tab_orders ALTER COLUMN sta", "status"),
+                    ("ALTER TABLE tab_orders ADD COLUMN s tab_st", "tab_state"),
+                    ("ALTER TABLE tab_orders DROP COL", "COLUMN"),
+                    ("DROP TABLE IF EXISTS public.tab_ord", "tab_orders"),
+                    ("DROP VIEW tab_oth", "tab_other"),
+                    ("COMMENT ON TABLE tab_ord", "tab_orders"),
+                    ("TRUNCATE TABLE tab_ord", "tab_orders"),
+                    ("LOCK TABLE tab_ord", "tab_orders"),
+                    ("ANALYZE tab_ord", "tab_orders"),
+                    ("GRANT UPD", "UPDATE"),
+                    ("GRANT SELECT ON TABLE tab_ord", "tab_orders"),
+                    ("GRANT SELECT ON tab_orders TO spsql_tes", "spsql_tester"),
+                    ("REVOKE SELECT ON tab_orders FROM spsql_tes", "spsql_tester"),
+                    ("SET LOCAL statement_tim", "statement_timeout"),
+                    ("SHOW search_pa", "search_path"),
+                    ("SELECT 1::tab_st", "tab_state"),
+                    ("SELECT jsonb_array_len", "jsonb_array_length"),
+                ]:
+                    prefix = re.search(r"[a-zA-Z_']+$", line)[0]
+                    buffer(line.encode() + b"\t", (line[:-len(prefix)] + replacement).encode())
+                buffer(b"SEL\t * FROM public.tab_ord\t", b"SELECT * FROM public.tab_orders")
+                os.write(master, b"SELECT * FROM tab_\t")
+                expect(b"tab_orders")
+                expect(b"tab_other")
+                send(b"", b"... ")
+                send(b"\\p", b"\nSELECT * FROM tab_o\r")
+                send(b"\\r", b"[TX]>")
+                buffer(b"SELECT * FROM pub\t", b"SELECT * FROM public.")
+                buffer(b"SELECT * FROM tab_oth\t", b"SELECT * FROM tab_other")
+                buffer(b"SELECT o.st FROM public.tab_orders o\x01" + b"\x06" * 11 + b"\t",
+                       b"SELECT o.status FROM public.tab_orders o")
+                send(b"SET LOCAL search_path = pg_catalog;", b"\nSET\r")
+                buffer(b"SELECT * FROM tab_ord\t", b"SELECT * FROM tab_ord")
+                buffer(b"SELECT * FROM public.tab_ord\t", b"SELECT * FROM public.tab_orders")
+                send(b"SET LOCAL search_path = public;", b"\nSET\r")
+                buffer(b"SELECT * FROM missing_xyz\t", b"SELECT * FROM missing_xyz")
+                buffer(b'SELECT * FROM tab_orders WHERE "Od\t', b'SELECT * FROM tab_orders WHERE "Odd ""Name"')
+                buffer(b"SELECT * FROM tab_orders WHERE sel\t", b'SELECT * FROM tab_orders WHERE "select"')
+                buffer(b"SELECT * FROM tab_orders AS o JOIN tab_other x ON o.st\t", b"SELECT * FROM tab_orders AS o JOIN tab_other x ON o.status")
+                buffer(b"SELECT * FROM tab_ord WHERE true\x01" + b"\x06" * 21 + b"\t", b"SELECT * FROM tab_orders WHERE true")
+                buffer(b"INSERT INTO tab_orders (status, id, sel\t", b'INSERT INTO tab_orders (status, id, "select"')
+                buffer(b"INSERT INTO tab_orders (id, status) VALUES (2, 'pending'), (3, 'pe\t",
+                       b"INSERT INTO tab_orders (id, status) VALUES (2, 'pending'), (3, 'pending'")
+                buffer(b"SELECT * FROM tab_orders WHERE status = \tpending'", b"SELECT * FROM tab_orders WHERE status = 'pending'")
+                buffer(b"SELECT * FROM tab_orders WHERE status = 'pe'\x02\t",
+                       b"SELECT * FROM tab_orders WHERE status = 'pending'")
+                send(b"INSERT INTO tab_orders (id,", b"... ")
+                send(b" st\t) VALUES (coalesce(1,2), 'pe\t);", b"INSERT 0 1")
+                send(b"UPDATE tab_ord\t SET sta\t = 'it\t WHERE status = pen\t;", b"UPDATE 1")
+                send(b"SELECT id FROM tab_orders WHERE status = 'it\t;", b"SELECT 1")
+                buffer(b"SELECT * FROM tab_orders JOIN tab_other USING (sta\t",
+                       b"SELECT * FROM tab_orders JOIN tab_other USING (sta")
+                buffer(b"INSERT INTO tab_orders (status, sta\t", b"INSERT INTO tab_orders (status, sta")
+                mark = log.stat().st_size
+                buffer(b"SELECT * FROM tab_orders WHERE status = 'private_prefix\t'",
+                       b"SELECT * FROM tab_orders WHERE status = 'private_prefix'")
+                lookup = log.read_bytes()[mark:]
+                assert b"spsql completion" in lookup and b"private_prefix" not in lookup
+                mark = log.stat().st_size
+                buffer(b"SELECT 'FROM tab_ord\t'", b"SELECT 'FROM tab_ord'")
+                buffer(b"SELECT $$FROM tab_ord\t$$", b"SELECT $$FROM tab_ord$$")
+                buffer(b"SELECT 1 -- FROM tab_ord\t", b"SELECT 1 -- FROM tab_ord")
+                buffer(b"SELECT /* FROM tab_ord\t */ 1", b"SELECT /* FROM tab_ord */ 1")
+                assert b"spsql completion" not in log.read_bytes()[mark:]
+                send(b"COMMIT;", b"Type the code to commit: ")
+                mark = log.stat().st_size
+                send(b"SEL\t", b"Commit cancelled.")
+                expect(b"[TX]>")
+                assert b"spsql completion" not in log.read_bytes()[mark:]
+                buffer(b"SELECT * FROM chec\t", b"SELECT * FROM checks")
+                send(b"CREATE ROLE tab_reader;", b"\nCREATE ROLE\r")
+                send(b"REVOKE SELECT ON pg_catalog.pg_enum FROM PUBLIC;", b"\nREVOKE\r")
+                send(b"SET LOCAL ROLE tab_reader;", b"\nSET\r")
+                os.write(master, b"SELECT * FROM tab_ord\t")
+                expect(b"[FAILED]>")
+                mark = log.stat().st_size
+                send(b"\t", b"... ")
+                send(b"\\p", b"\nSELECT * FROM tab_ord\r")
+                send(b"\\r", b"[FAILED]>")
+                send(b"ROLL\t;", b"[LOCKED]>")
+                assert b"spsql completion" not in log.read_bytes()[mark:]
+                send(b"\\conninf\t", b"[LOCKED]>")
+                send(b"\\c dbname='space db'", b"/space db [LOCKED]>")
+                send(b"BEGIN;", b"[TX]>")
+                buffer(b"SELECT * FROM chec\t", b"SELECT * FROM chec")
+                send(b"ROLLBACK;", b"[LOCKED]>")
+                # Losing ReadyForQuery during completion must end the session
+                # without waiting for Enter or replaying the unfinished SQL.
+                send(b"BEGIN;", b"[TX]>")
+                os.write(master, b"SELECT pg_backend_pid();\r")
+                row = expect(b"\nSELECT 1\r")
+                pid = int(re.search(rb"\n(\d+)\r$", row)[1])
+                expect(b"[TX]>")
+                assert query(f"SELECT pg_terminate_backend({pid}, 5000)") == "t"
+                os.write(master, b"SELECT * FROM lost_session_probe\t")
+                # Drain redraws so the terminal cannot block the client on exit.
+                deadline = time.monotonic() + 5
+                while p.poll() is None:
+                    assert time.monotonic() < deadline, output[-500:]
+                    if select.select([master], [], [], 0.1)[0]:
+                        output += os.read(master, 8192)
+                assert p.returncode > 0, output[-500:]
+                assert b"lost_session_probe" not in log.read_bytes()[start:]
+            finally:
+                if p.poll() is None:
+                    p.kill()
+    finally:
+        os.close(slave)
+        os.close(master)
+    trace = log.read_bytes()[start:]
+    assert b"spsql completion" in trace and b"SELECT * FROM tab_ord" not in trace
+    print(binary.name, "passed Tab completion")
+
+
 def check_role_password(binary):
     import fcntl
     import pty
@@ -1788,6 +2010,7 @@ clients = [bin_dir / "spsql-go", bin_dir / "spsql-rust"]
 check_script_output(clients)
 for binary in clients:
     check_service_failure(binary)
+    check_completion(binary)
     check_role_password(binary)
     check_password_failure(binary)
     check_monitors(binary)

@@ -64,7 +64,14 @@ func (s *scanner) feed(line string) bool {
 }
 
 func (s *scanner) scanLine(line string, interactive bool, refs *[]int) (bool, int) {
+	return s.scanTokens(line, interactive, refs, nil)
+}
+
+func (s *scanner) scanTokens(line string, interactive bool, refs, starts *[]int) (bool, int) {
 	for i := 0; i < len(line); {
+		if starts != nil && !s.open() {
+			*starts = append(*starts, i)
+		}
 		c := line[i]
 		var next byte
 		if i+1 < len(line) {

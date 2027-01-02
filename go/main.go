@@ -907,6 +907,30 @@ func safe(s string) string {
 	return q[1 : len(q)-1]
 }
 
+// Keep tabs and newlines escaped in our streaming format. Use psql's
+// uppercase hex escapes for the remaining controls except carriage return.
+func alignedField(text string) string {
+	var out strings.Builder
+	start := 0
+	for i, c := range text {
+		if !unicode.IsControl(c) || c == '\t' || c == '\n' || c == '\r' {
+			continue
+		}
+		out.WriteString(safe(text[start:i]))
+		if c < 128 {
+			fmt.Fprintf(&out, "\\x%02X", c)
+		} else {
+			fmt.Fprintf(&out, "\\u%04X", c)
+		}
+		start = i + utf8.RuneLen(c)
+	}
+	if start == 0 {
+		return safe(text)
+	}
+	out.WriteString(safe(text[start:]))
+	return out.String()
+}
+
 func execute(db *pgconn.PgConn, name, sql string, params [][]byte, output outputOptions, commandTag *string) error {
 	// ExecParams enforces a single statement even with zero parameters.
 	var result *pgconn.ResultReader
@@ -948,6 +972,8 @@ func execute(db *pgconn.PgConn, name, sql string, params [][]byte, output output
 			if csv {
 				// Preserve CSV punctuation while escaping terminal controls.
 				text = escapeControls(text)
+			} else if !output.unaligned {
+				text = alignedField(text)
 			} else {
 				text = safe(text)
 			}

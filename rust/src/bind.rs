@@ -1,4 +1,8 @@
-use crate::{db::Connection, scan::Scanner, wire::Request};
+use crate::{
+    db::{Connection, PreparedStatus},
+    scan::Scanner,
+    wire::Request,
+};
 use std::collections::HashMap;
 
 #[derive(Default)]
@@ -94,10 +98,20 @@ impl Bindings {
                     }
                 }
                 r"\close_prepared" if sql.is_empty() && args.is_empty() => {
-                    if let Some(original) = self.prepared.remove(&name)
-                        && db.matches_prepared(&name, &original)?
-                    {
-                        return db.request("", &[], Request::Close(&name));
+                    if let Some(original) = self.prepared.get(&name) {
+                        match db.verify_prepared(&name, original)? {
+                            PreparedStatus::VerificationFailed => return Ok(()),
+                            PreparedStatus::Stale => {
+                                self.prepared.remove(&name);
+                            }
+                            PreparedStatus::Valid => {
+                                db.request("", &[], Request::Close(&name))?;
+                                if db.state() == "TX" {
+                                    self.prepared.remove(&name);
+                                }
+                                return Ok(());
+                            }
+                        }
                     }
                 }
                 _ => (),
@@ -117,13 +131,16 @@ impl Bindings {
             return Ok(());
         }
         let request = if let Some(name) = &b.name {
-            if !db.matches_prepared(name, &b.sql)? {
-                self.prepared.remove(name);
-                db.failed = true;
-                eprintln!("Refused. Stale prepared statement.");
-                return Ok(());
+            match db.verify_prepared(name, &b.sql)? {
+                PreparedStatus::VerificationFailed => return Ok(()),
+                PreparedStatus::Stale => {
+                    self.prepared.remove(name);
+                    db.failed = true;
+                    eprintln!("Refused. Stale prepared statement.");
+                    return Ok(());
+                }
+                PreparedStatus::Valid => Request::Named(name),
             }
-            Request::Named(name)
         } else {
             Request::Execute
         };

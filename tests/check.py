@@ -567,6 +567,27 @@ ROLLBACK;
     assert result.returncode and result.stdout == "answer | 42\n17\n", result
 
     for command in ["\\bind_named lookup\n\\g", r"\close_prepared lookup"]:
+        result = run(rf"""BEGIN;
+SELECT 17
+\parse lookup
+CREATE ROLE binding_reader;
+REVOKE SELECT ON pg_catalog.pg_prepared_statements FROM PUBLIC;
+SET ROLE binding_reader;
+{command}
+SELECT 99;
+ROLLBACK;
+BEGIN;
+\bind_named lookup
+\g
+\close_prepared lookup
+SELECT count(*) FROM pg_prepared_statements WHERE name = 'lookup';
+ROLLBACK;
+""")
+        assert result.returncode and result.stdout == "17\n0\n", result
+        assert "permission denied for view pg_prepared_statements" in result.stderr, result
+        assert "Use ROLLBACK; first." in result.stderr, result
+        assert "Stale prepared statement" not in result.stderr, result
+
         result = run(r"""BEGIN;
 SELECT 1
 \parse lookup

@@ -7,6 +7,12 @@ const VERIFY: &str = r#"SELECT 1 FROM pg_catalog.pg_prepared_statements
  AND statement COLLATE pg_catalog."C" OPERATOR(pg_catalog.=) $2"#;
 use postgres_client::{Config, Host, TxStatus};
 
+pub enum PreparedStatus {
+    Valid,
+    Stale,
+    VerificationFailed,
+}
+
 pub struct Connection {
     pub(crate) client: Wire,
     pub output: crate::options::Output,
@@ -158,7 +164,7 @@ impl Connection {
     pub fn describe(&mut self, sql: &str) -> Result<(), String> {
         self.request(sql, &[], Request::Describe)
     }
-    pub fn matches_prepared(&mut self, name: &str, sql: &str) -> Result<bool, String> {
+    pub fn verify_prepared(&mut self, name: &str, sql: &str) -> Result<PreparedStatus, String> {
         let tag = self
             .client
             .execute(
@@ -168,7 +174,15 @@ impl Connection {
                 Request::Internal,
             )
             .map_err(|e| format!("Session stopped. {e}"))?;
-        Ok(self.state() == "TX" && tag.as_deref() == Some("SELECT 1"))
+        match (self.state(), tag.as_deref()) {
+            ("TX", Some("SELECT 1")) => Ok(PreparedStatus::Valid),
+            ("TX", Some("SELECT 0")) => Ok(PreparedStatus::Stale),
+            ("FAILED", None) => {
+                self.failed = true;
+                Ok(PreparedStatus::VerificationFailed)
+            }
+            _ => Err("Session stopped. Unexpected prepared statement verification result.".into()),
+        }
     }
     pub fn request(
         &mut self,

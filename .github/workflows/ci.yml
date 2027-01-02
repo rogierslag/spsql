@@ -135,8 +135,10 @@ jobs:
       - name: Package executables with checksums
         run: |
           mkdir dist
+          notices=$(mktemp -d)
+          python3 tools/release_licenses.py "$TARGET" "$notices"
           for lang in go rust; do
-            tar -czf "dist/spsql-$lang-$PLATFORM.tar.gz" -C bin "spsql-$lang"
+            tar -czf "dist/spsql-$lang-$PLATFORM.tar.gz" LICENSE -C bin "spsql-$lang" -C "$notices/$lang" licenses
           done
           cd dist
           shasum -a 256 ./*.tar.gz > SHA256SUMS

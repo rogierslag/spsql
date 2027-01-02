@@ -545,3 +545,9 @@ done
 ```
 
 GitHub Actions runs both clients against the latest patch release of every [supported PostgreSQL major version](https://www.postgresql.org/support/versioning/) on each platform. CI checks the running server version before testing. Run `bash tests/supported.sh` with `curl` and `jq` to see the current list.
+
+## Licence
+
+Both spsql clients use the [MIT licence](LICENSE) and come without warranty.
+Material from PostgreSQL remains under the [PostgreSQL licence](go/postgres-copyright.txt).
+Run `\copyright` in either client to read it. Release archives also include the licences of third-party dependencies.

@@ -1,5 +1,6 @@
 [package]
 name = "spsql-rust"
+license = "MIT"
 # Git tags determine the release version. Keep this package version fixed.
 version = "0.0.1"
 edition = "2024"

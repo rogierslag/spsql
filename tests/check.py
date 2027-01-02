@@ -1413,36 +1413,6 @@ def check_isolation(binary):
             0, f"{level}\n{limits}repeatable read\n{limits}", ""), result
 
 
-def check_open_issues(clients):
-    # Keep running the reproducers in CI. Only the exact known outcomes are
-    # tolerated. Run SPSQL_STRICT=1 make test to require all fixes.
-    known = []
-
-    def expect(issue, client, actual, expected, existing):
-        if actual == expected:
-            return
-        assert actual == existing, (issue, client, actual, expected)
-        known.append(f"#{issue} {client}")
-
-    escaped = []
-    for binary in clients:
-        def run(script, flags="-qAt"):
-            return sp.run([binary, flags], input=script, text=True, capture_output=True, timeout=8)
-
-        result = run("BEGIN;\nSELECT chr(27), chr(8), chr(7), chr(127);\nROLLBACK;\n", "-qt")
-        assert result.returncode == 0 and not result.stderr, result
-        assert not any(c in result.stdout for c in "\x1b\b\a\x7f"), result
-        assert result.stdout.count("\t") == 3, result
-        escaped.append(result.stdout)
-    go_escapes = "\\x1b\t\\b\t\\a\t\\x7f\n"
-    rust_escapes = "\\u{1b}\t\\u{8}\t\\u{7}\t\\u{7f}\n"
-    expect(41, "aligned output", escaped, [escaped[0]] * 2, [go_escapes, rust_escapes])
-    if known:
-        print("Reproduced open bugs:", ", ".join(known))
-        if os.getenv("SPSQL_STRICT") == "1":
-            raise AssertionError("Open bugs reproduced: " + ", ".join(known))
-
-
 def check_script_output(clients):
     # Compare bytes so CR, embedded LF and NUL separators cannot be normalised.
     sql = r"""BEGIN;
@@ -1480,6 +1450,18 @@ ROLLBACK;
                         assert (result.returncode, result.stderr) == (0, b""), (binary, args, result.stderr)
                         assert result.stdout == ref.stdout, (binary, args, result.stdout[:200],
                                                               ref.stdout[:200], len(result.stdout), len(ref.stdout))
+
+        data = ("BEGIN;\nSELECT chr(27), chr(8), chr(7), chr(127), "
+                "chr(11) || chr(12) || chr(13) || chr(159);\nROLLBACK;\n")
+        fields = [br"\x1B", br"\x08", br"\x07", br"\x7F", br"\x0B\x0C\r\u009F"]
+        ref = run(["psql", "-X"], ["-qt"], data)
+        assert ref.returncode == 0 and not ref.stderr, ref
+        assert [col.strip() for col in ref.stdout.split(b"|")] == fields, ref
+        for binary in clients:
+            for flags, expected in [(["-qt"], b"\t".join(fields) + b"\n"),
+                                    (["-qAt"], b"\x1b|\x08|\x07|\x7f|\x0b\x0c\r\xc2\x9f\n")]:
+                result = run([binary], flags, data)
+                assert (result.returncode, result.stdout, result.stderr) == (0, expected, b""), result
 
         # Default output deliberately streams escaped, tab-separated text.
         data = "BEGIN;\nSELECT 1 AS id, NULL::text AS n, E'a\\nb' AS note;\nROLLBACK;\n"
@@ -1807,4 +1789,3 @@ for binary in clients:
     check_transaction_safety(binary)
     check_isolation(binary)
     check_streaming(binary)
-check_open_issues(clients)

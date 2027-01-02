@@ -330,10 +330,17 @@ impl Wire {
                 out.write_all(text.as_bytes())
             } else {
                 for c in text.chars() {
-                    if c == '\'' {
-                        write!(out, "'")?
-                    } else {
-                        write!(out, "{}", c.escape_debug())?
+                    match c {
+                        '\'' => write!(out, "'")?,
+                        '\t' | '\n' | '\r' => write!(out, "{}", c.escape_debug())?,
+                        c if !format.unaligned && c.is_control() => {
+                            if c.is_ascii() {
+                                write!(out, "\\x{:02X}", c as u32)?
+                            } else {
+                                write!(out, "\\u{:04X}", c as u32)?
+                            }
+                        }
+                        _ => write!(out, "{}", c.escape_debug())?,
                     }
                 }
                 Ok(())

@@ -439,7 +439,9 @@ For a CSV file, use `--csv` and redirect stdout. Both clients quote commas, doub
 ./bin/spsql-rust -qAt -R ' / ' -c BEGIN -c 'SELECT generate_series(1,3)' -c ROLLBACK
 ```
 
-The default aligned mode streams tab-separated text with escaped controls and `<NULL>` for NULL. It omits psql's column padding and borders. When writing directly to a terminal, both clients escape control characters even in CSV and unaligned mode.
+The default aligned mode streams tab-separated text with `<NULL>` for NULL. It omits psql's column padding and borders. Both clients print tabs, newlines and carriage returns inside fields as `\t`, `\n` and `\r` so each row fits on one line. Other control characters use psql's hex escapes, such as `\x1B` for Escape and `\x7F` for Delete.
+
+Redirected unaligned output preserves control characters. When writing directly to a terminal, both clients escape control characters even in CSV and unaligned mode.
 
 Ending a pipe with an open transaction returns status 1, even if every query succeeded. PostgreSQL discards uncommitted changes when the connection closes. End a read-only session with `ROLLBACK;`.
 

@@ -67,7 +67,7 @@ func run() error {
 	}
 	// Connect2 checks password file permissions before reading credentials.
 	ctx := context.Background()
-	db, err := pgconn.Connect2(ctx, dsn, pgconn.ConnectOptions2{})
+	db, err := connectDatabase(ctx, dsn, output.noPassword)
 	if err != nil {
 		var connectionError *pgconn.ConnectionError
 		if !errors.As(err, &connectionError) || connectionError.Phase == "input" {
@@ -563,7 +563,7 @@ func run() error {
 				case target == "" || target == "-" || strings.ContainsAny(target, "`|\r\n"):
 					problem = "Specify a database name or connection string."
 				default:
-					next, err := pgconn.Connect2(ctx, switchDSN(dsn, target), pgconn.ConnectOptions2{})
+					next, err := connectDatabase(ctx, switchDSN(dsn, target), output.noPassword)
 					if err == nil && next.TxStatus() == 'I' && next.ParameterStatus("standard_conforming_strings") == "on" && next.ParameterStatus("client_encoding") == "UTF8" {
 						db.Close(ctx)
 						db = next

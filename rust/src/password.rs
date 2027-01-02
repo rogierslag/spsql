@@ -14,23 +14,25 @@ const SETTINGS: &str = "SELECT current_user, pg_catalog.current_setting('passwor
  pg_catalog.current_setting('max_identifier_length')";
 
 struct Terminal {
+    fd: libc::c_int,
     saved: libc::termios,
     active: bool,
 }
 impl Terminal {
-    fn raw() -> io::Result<Self> {
+    fn raw(fd: libc::c_int) -> io::Result<Self> {
         // SAFETY: tcgetattr initializes the saved state before we copy it.
         unsafe {
             let mut saved = std::mem::zeroed();
-            if libc::tcgetattr(0, &mut saved) != 0 {
+            if libc::tcgetattr(fd, &mut saved) != 0 {
                 return Err(io::Error::last_os_error());
             }
             let mut raw = saved;
             libc::cfmakeraw(&mut raw);
-            if libc::tcsetattr(0, libc::TCSANOW, &raw) != 0 {
+            if libc::tcsetattr(fd, libc::TCSANOW, &raw) != 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(Self {
+                fd,
                 saved,
                 active: true,
             })
@@ -38,7 +40,7 @@ impl Terminal {
     }
     fn restore(&mut self) -> io::Result<()> {
         // SAFETY: the saved settings came from the same terminal.
-        if unsafe { libc::tcsetattr(0, libc::TCSANOW, &self.saved) } != 0 {
+        if unsafe { libc::tcsetattr(self.fd, libc::TCSANOW, &self.saved) } != 0 {
             return Err(io::Error::last_os_error());
         }
         self.active = false;
@@ -54,17 +56,17 @@ impl Drop for Terminal {
 }
 
 // Read directly from the terminal so neither value enters the line editor.
-fn secret(interrupt: &Interrupt, prompt: &str) -> Option<String> {
+fn secret(fd: libc::c_int, interrupt: &Interrupt, prompt: &str) -> Option<String> {
     write!(io::stderr(), "{prompt}").ok()?;
     let mut value = Vec::new();
-    let mut fd = libc::pollfd {
-        fd: 0,
+    let mut poll_fd = libc::pollfd {
+        fd,
         events: libc::POLLIN,
         revents: 0,
     };
     while !interrupt.interrupted() {
         // SAFETY: one valid descriptor. Bound the wait to observe SIGINT.
-        match unsafe { libc::poll(&mut fd, 1, 100) } {
+        match unsafe { libc::poll(&mut poll_fd, 1, 100) } {
             0 => continue,
             1 => (),
             _ => return None,
@@ -72,7 +74,7 @@ fn secret(interrupt: &Interrupt, prompt: &str) -> Option<String> {
         let mut b = [0u8];
         // SAFETY: read one byte into a one-byte buffer. Buffered stdin can
         // consume more bytes than poll will subsequently report.
-        if unsafe { libc::read(0, b.as_mut_ptr().cast(), 1) } != 1 {
+        if unsafe { libc::read(fd, b.as_mut_ptr().cast(), 1) } != 1 {
             return None;
         }
         match b[0] {
@@ -85,11 +87,30 @@ fn secret(interrupt: &Interrupt, prompt: &str) -> Option<String> {
     None
 }
 
+pub fn login_password() -> io::Result<Option<String>> {
+    use std::{io::IsTerminal, os::fd::AsRawFd};
+    let tty = if io::stdin().is_terminal() {
+        None
+    } else {
+        let Ok(file) = std::fs::File::open("/dev/tty") else {
+            return Ok(None);
+        };
+        Some(file)
+    };
+    let fd = tty.as_ref().map_or(0, AsRawFd::as_raw_fd);
+    let interrupt = Interrupt::install()?;
+    let mut terminal = Terminal::raw(fd)?;
+    let password = secret(fd, &interrupt, "Password: ");
+    terminal.restore()?;
+    eprintln!();
+    Ok(password)
+}
+
 fn new_password() -> io::Result<Option<String>> {
     let interrupt = Interrupt::install()?;
-    let mut terminal = Terminal::raw()?;
-    let password = secret(&interrupt, "New password: ").filter(|first| {
-        secret(&interrupt, "\r\nRepeat password: ").as_ref() == Some(first)
+    let mut terminal = Terminal::raw(0)?;
+    let password = secret(0, &interrupt, "New password: ").filter(|first| {
+        secret(0, &interrupt, "\r\nRepeat password: ").as_ref() == Some(first)
             && !interrupt.interrupted()
     });
     terminal.restore()?;

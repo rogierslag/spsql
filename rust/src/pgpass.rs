@@ -26,6 +26,9 @@ pub fn lookup(cfg: &Config, passfile: Option<String>) -> Option<String> {
     }
     let host = match cfg.get_host() {
         Host::Tcp(name) => name.as_bytes(),
+        Host::Unix(dir) if dir == std::path::Path::new(crate::options::default_host()) => {
+            b"localhost"
+        }
         Host::Unix(dir) => dir.as_os_str().as_bytes(),
     };
     let port = cfg.get_port().to_string();

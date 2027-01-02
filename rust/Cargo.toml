@@ -19,6 +19,7 @@ getopts = "0.2"
 percent-encoding = "2"
 regex-lite = "0.1"
 libc = "0.2"
+nix = { version = "0.31", features = ["user"] }
 
 [profile.release]
 strip = true

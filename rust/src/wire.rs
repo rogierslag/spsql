@@ -11,7 +11,7 @@ use postgres_protocol::message::{backend::Message, frontend};
 use rustls::{ClientConnection, StreamOwned};
 use std::{
     io::{self, Read, Write},
-    net::{TcpStream, ToSocketAddrs},
+    net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
     os::unix::net::UnixStream,
     time::{Duration, Instant},
 };
@@ -100,7 +100,7 @@ impl Cancel {
         Ok(())
     }
 }
-fn connect(cfg: &Config) -> Result<(Box<dyn Socket>, Option<std::net::SocketAddr>)> {
+fn connect(cfg: &Config, address: Option<IpAddr>) -> Result<(Box<dyn Socket>, Option<SocketAddr>)> {
     match cfg.get_host() {
         Host::Unix(dir) => {
             let path = dir.join(format!(".s.PGSQL.{}", cfg.get_port()));
@@ -114,8 +114,16 @@ fn connect(cfg: &Config) -> Result<(Box<dyn Socket>, Option<std::net::SocketAddr
         }
         Host::Tcp(host) => {
             let mut last = io::Error::other("no addresses for host");
-            for addr in (host.as_str(), cfg.get_port()).to_socket_addrs()? {
-                match TcpStream::connect_timeout(&addr, cfg.get_connect_timeout()) {
+            let addresses = match address {
+                Some(ip) => vec![SocketAddr::new(ip, cfg.get_port())],
+                None => (host.as_str(), cfg.get_port()).to_socket_addrs()?.collect(),
+            };
+            for addr in addresses {
+                let stream = match cfg.get_connect_timeout() {
+                    Duration::MAX => TcpStream::connect(addr),
+                    timeout => TcpStream::connect_timeout(&addr, timeout),
+                };
+                match stream {
                     Ok(stream) => {
                         stream.set_nodelay(true)?;
                         return Ok((Box::new(stream), Some(addr)));
@@ -147,19 +155,21 @@ fn check_setting(name: &str, value: &str) -> Result<()> {
 }
 
 impl Wire {
-    pub fn open(cfg: Config) -> Result<Self> {
-        let (mut socket, peer) = connect(&cfg)?;
+    pub fn open(cfg: Config, address: Option<IpAddr>) -> Result<Self> {
+        let (mut socket, peer) = connect(&cfg, address)?;
         let mut cancel_tls = None;
         let timeout = cfg.get_connect_timeout();
         let mut core = ConnCore::new(cfg)?;
         let start = Instant::now();
         core.start(Duration::ZERO);
         loop {
-            socket.timeout(Some(
-                timeout
-                    .checked_sub(start.elapsed())
-                    .ok_or("connection timed out")?,
-            ))?;
+            if timeout != Duration::MAX {
+                socket.timeout(Some(
+                    timeout
+                        .checked_sub(start.elapsed())
+                        .ok_or("connection timed out")?,
+                ))?;
+            }
             match core.poll_step(start.elapsed()) {
                 StepOutput::Write => {
                     let data = core.write_buf();

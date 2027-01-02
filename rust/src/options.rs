@@ -1,9 +1,12 @@
 use getopts::Options;
+use nix::unistd::{Uid, User};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use postgres_client::Config;
 use std::{
     env,
     io::{self, IsTerminal},
+    net::IpAddr,
+    time::Duration,
 };
 
 pub struct Output {
@@ -31,6 +34,7 @@ pub enum Action {
 
 pub struct Invocation {
     pub settings: Settings,
+    pub prompt_password: bool,
     pub output: Output,
     pub vars: crate::variables::Variables,
     pub actions: Vec<Action>,
@@ -57,6 +61,7 @@ pub fn parse() -> Result<Option<Invocation>, String> {
             "database name or connection string",
             "DBNAME",
         )
+        .optflagmulti("w", "no-password", "never prompt for a password")
         .optflagmulti("q", "quiet", "suppress status messages")
         .optflagmulti("t", "tuples-only", "omit column names")
         .optflagmulti("A", "no-align", "unaligned output")
@@ -75,9 +80,6 @@ pub fn parse() -> Result<Option<Invocation>, String> {
             flags.usage("Usage: spsql-rust [OPTIONS] [DBNAME [USER]]")
         );
         return Ok(None);
-    }
-    if env::var_os("PGHOSTADDR").is_some_and(|s| !s.is_empty()) {
-        return Err("PGHOSTADDR is unsupported. Specify PGHOST explicitly".into());
     }
     let mut pos = m.free.iter().cloned();
     let db = m.opt_strs("dbname").pop().or_else(|| pos.next());
@@ -150,6 +152,7 @@ pub fn parse() -> Result<Option<Invocation>, String> {
     let (vars, stop_on_error) = crate::variables::assignments(m.opt_strs("set"))?;
     Ok(Some(Invocation {
         settings,
+        prompt_password: !m.opt_present("no-password"),
         output,
         actions,
         vars,
@@ -171,12 +174,42 @@ pub fn is_dsn(value: &str) -> bool {
 
 // Match pgx's search order. Choose the directory before connecting so a
 // missing socket never redirects a connection to another server.
-fn default_host() -> String {
+pub fn default_host() -> &'static str {
     ["/var/run/postgresql", "/private/tmp", "/tmp"]
         .into_iter()
         .find(|dir| std::path::Path::new(dir).exists())
         .unwrap_or("localhost")
-        .into()
+}
+
+pub struct Target {
+    pub config: Config,
+    pub address: Option<IpAddr>,
+}
+
+fn connect_timeout(value: Option<String>) -> Result<Duration, String> {
+    let seconds = value
+        .filter(|v| !v.is_empty())
+        .map(|v| v.trim().parse::<i32>())
+        .transpose()
+        .map_err(|_| "invalid connect_timeout")?
+        .unwrap_or_default();
+    // The driver requires a timer even when libpq would not set a deadline.
+    Ok(if seconds <= 0 {
+        Duration::MAX
+    } else {
+        Duration::from_secs(seconds.max(2) as u64)
+    })
+}
+
+fn has_dsn_user(dsn: &str) -> bool {
+    if extract_parameter(dsn, "user").is_some_and(|(_, user)| user.is_some_and(|u| !u.is_empty())) {
+        return true;
+    }
+    dsn.strip_prefix("postgresql://")
+        .or_else(|| dsn.strip_prefix("postgres://"))
+        .and_then(|uri| uri.split(['/', '?']).next())
+        .and_then(|authority| authority.rsplit_once('@'))
+        .is_some_and(|(userinfo, _)| !userinfo.is_empty() && !userinfo.starts_with(':'))
 }
 
 impl Settings {
@@ -186,9 +219,8 @@ impl Settings {
             ..Self::default()
         }
     }
-    pub fn resolve(&self, database: Option<&str>) -> Result<Config, String> {
+    pub fn resolve(&self, database: Option<&str>) -> Result<Target, String> {
         let port = self.port.clone();
-        let user = self.user.clone();
         let (dsn, dbname) = match self.db.as_deref() {
             Some(s) if is_dsn(s) => (s, None),
             _ => ("", self.db.clone()),
@@ -197,31 +229,63 @@ impl Settings {
         let mut service = crate::service::load(name)?;
         let mut setting =
             |key: &str, variable: &str| service.remove(key).or_else(|| env::var(variable).ok());
+        let (dsn, address) =
+            extract_parameter(&dsn, "hostaddr").ok_or("invalid connection settings")?;
+        let address = address
+            .or_else(|| setting("hostaddr", "PGHOSTADDR"))
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse::<IpAddr>())
+            .transpose()
+            .map_err(|_| "invalid hostaddr")?;
+        let (dsn, timeout) =
+            extract_parameter(&dsn, "connect_timeout").ok_or("invalid connection settings")?;
+        let timeout =
+            connect_timeout(timeout.or_else(|| setting("connect_timeout", "PGCONNECT_TIMEOUT")))?;
+        let host = self
+            .host
+            .clone()
+            .or_else(|| setting("host", "PGHOST"))
+            .filter(|v| !v.is_empty())
+            .or_else(|| address.map(|ip| ip.to_string()))
+            .unwrap_or_else(|| default_host().into());
+        let user = self
+            .user
+            .clone()
+            .or_else(|| setting("user", "PGUSER"))
+            .filter(|v| !v.is_empty())
+            .or_else(|| {
+                User::from_uid(Uid::effective())
+                    .ok()
+                    .flatten()
+                    .map(|u| u.name)
+            });
+        // Do not let the driver fall back to $USER or postgres when this UID
+        // has no account. A DSN may still supply its own user.
+        if user.is_none() && !has_dsn_user(&dsn) {
+            return Err("cannot determine operating system user. Specify -U".into());
+        }
         let defaults = [
-            (
-                "host",
-                Some(
-                    self.host
-                        .clone()
-                        .or_else(|| setting("host", "PGHOST"))
-                        .filter(|h| !h.is_empty())
-                        .unwrap_or_else(default_host),
-                ),
-            ),
+            ("host", Some(host)),
             ("port", port.or_else(|| setting("port", "PGPORT"))),
-            ("user", user.or_else(|| setting("user", "PGUSER"))),
+            ("user", user),
             ("dbname", dbname.or_else(|| setting("dbname", "PGDATABASE"))),
             ("sslmode", setting("sslmode", "PGSSLMODE")),
             ("sslrootcert", setting("sslrootcert", "PGSSLROOTCERT")),
             ("sslnegotiation", service.remove("sslnegotiation")),
             ("application_name", service.remove("application_name")),
-            ("connect_timeout", service.remove("connect_timeout")),
         ];
         let (dsn, passfile) =
             extract_parameter(&dsn, "passfile").ok_or("invalid connection settings")?;
         let passfile = passfile.or_else(|| service.remove("passfile"));
         let input = with_defaults(&dsn, &defaults);
-        let mut cfg = Config::parse(&input).map_err(|_| "invalid connection settings")?;
+        let mut cfg = Config::parse(&input)
+            .map_err(|_| "invalid connection settings")?
+            .connect_timeout(timeout);
+        if let Some(ip) = address
+            && matches!(cfg.get_host(), postgres_client::Host::Unix(_))
+        {
+            cfg = cfg.host(ip.to_string());
+        }
         // Look up the password for the requested database, not the previous one.
         if let Some(name) = database {
             cfg = cfg.dbname(name)
@@ -243,7 +307,10 @@ impl Settings {
             cfg = cfg.options(v)
         }
 
-        Ok(cfg)
+        Ok(Target {
+            config: cfg,
+            address,
+        })
     }
 }
 
@@ -291,7 +358,7 @@ fn with_defaults(dsn: &str, defaults: &[(&str, Option<String>)]) -> String {
     result + query
 }
 
-// The driver does not accept service or passfile. Preserve the original spelling of
+// Extract settings handled outside the driver. Preserve the original spelling of
 // every other parameter so the driver still handles connection settings.
 fn extract_parameter(input: &str, parameter: &str) -> Option<(String, Option<String>)> {
     let mut extracted = None;
@@ -365,6 +432,22 @@ mod tests {
 
     fn extract_passfile(input: &str) -> Option<(String, Option<String>)> {
         extract_parameter(input, "passfile")
+    }
+
+    #[test]
+    fn libpq_connection_deadlines() {
+        assert_eq!(connect_timeout(None).unwrap(), Duration::MAX);
+        for value in ["0", "-1"] {
+            assert_eq!(connect_timeout(Some(value.into())).unwrap(), Duration::MAX);
+        }
+        assert_eq!(
+            connect_timeout(Some("1".into())).unwrap(),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            connect_timeout(Some("10".into())).unwrap(),
+            Duration::from_secs(10)
+        );
     }
 
     #[test]

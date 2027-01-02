@@ -1,9 +1,11 @@
 """Run against the isolated database created by test.sh."""
 import os
+import pwd
 import re
 import resource
 import select
 import signal
+import socket
 import subprocess as sp
 import tempfile
 import time
@@ -1985,6 +1987,74 @@ def check_password_failure(binary):
         assert query("TABLE checks") == ""
 
 
+def check_connection_defaults(binary):
+    args = ["-qAt", "-c", "BEGIN", "-c", "SELECT current_user, current_database()", "-c", "ROLLBACK"]
+
+    def identity(env, *extra):
+        reference = sp.run(["psql", "-Xw", *args, *extra], input="", text=True,
+                           capture_output=True, env=env, timeout=8, check=True)
+        result = sp.run([binary, "-w", *args, *extra], input="", text=True,
+                        capture_output=True, env=env, timeout=8)
+        assert result.returncode == 0 and result.stdout == reference.stdout, result
+
+    env = dict(os.environ, USER="ignored_environment_user")
+    del env["PGDATABASE"]
+    identity(env)
+    del env["PGUSER"]
+    role = pwd.getpwuid(os.geteuid()).pw_name
+    identifier = '"' + role.replace('"', '""') + '"'
+    if role != os.environ["PGUSER"]:
+        query(f"CREATE ROLE {identifier} LOGIN")
+    try:
+        identity(env, "-d", "spsql_test")
+    finally:
+        if role != os.environ["PGUSER"]:
+            query(f"DROP ROLE {identifier}")
+
+    # Dial the IP but verify the hostname and use it to select the password.
+    tls = dict(os.environ, PGHOST="localhost", PGHOSTADDR="127.0.0.1",
+               PGSSLMODE="verify-full", PGSSLROOTCERT=str(root / "ca.crt"),
+               PGPASSFILE=str(root / ".pgpass"), PGCONNECT_TIMEOUT="0")
+    identity(tls)
+    identity(dict(tls, PGHOSTADDR="invalid", PGCONNECT_TIMEOUT="invalid"),
+             "-d", "hostaddr=127.0.0.1 connect_timeout=3")
+    for bad in [dict(PGHOSTADDR="invalid"), dict(PGCONNECT_TIMEOUT="invalid")]:
+        result = sp.run([binary, "-w", *args], input="", text=True, capture_output=True,
+                        env=dict(tls, **bad), timeout=8)
+        assert result.returncode and not result.stdout, result
+
+    # A socket that accepts connections but never answers the startup packet.
+    with tempfile.TemporaryDirectory(dir=root) as directory, socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(Path(directory) / (".s.PGSQL." + env["PGPORT"])))
+        listener.listen()
+        start = time.monotonic()
+        result = sp.run([binary, "-w", *args], input="", text=True, capture_output=True,
+                        env=dict(os.environ, PGHOST=directory, PGCONNECT_TIMEOUT="1"), timeout=7)
+        assert result.returncode and not result.stdout and time.monotonic() - start >= 1.8, result
+
+    # A password must come from the terminal, never from the SQL stream.
+    tls["PGPASSFILE"] = str(root / "unused")
+    with session_with_terminal(binary, "-qAt", env=tls) as p:
+        read_until(p, b"Password: ")
+        p.confirm((root / "password").read_bytes().strip())
+        output, _ = p.communicate(b"BEGIN;\nSELECT 123;\nROLLBACK;\n", timeout=8)
+        assert p.returncode == 0 and output.strip() == b"123"
+    with session_with_terminal(binary, "-w", *args, env=tls) as p:
+        output, _ = p.communicate(b"", timeout=8)
+        assert p.returncode and b"Password: " not in output
+
+
+def check_default_host(binary):
+    # The test server listens on TCP, but its socket is in a private directory.
+    env = os.environ.copy()
+    del env["PGHOST"]
+    socket = ".s.PGSQL." + env["PGPORT"]
+    for directory in ("/var/run/postgresql", "/private/tmp", "/tmp"):
+        assert not os.path.lexists(Path(directory) / socket)
+    result = sp.run([binary], env=env, input="", text=True, capture_output=True, timeout=8)
+    assert result.returncode != 0 and socket in result.stderr, result
+
+
 def check_service_failure(binary):
     path = Path(os.environ["PGHOST"]) / "invalid-service.conf"
     path.write_text("[other]\ndbname=spsql_test\n[invalid]\nunknown_setting=1\n")
@@ -2009,6 +2079,8 @@ bin_dir = Path(__file__).resolve().parents[1] / "bin"
 clients = [bin_dir / "spsql-go", bin_dir / "spsql-rust"]
 check_script_output(clients)
 for binary in clients:
+    check_default_host(binary)
+    check_connection_defaults(binary)
     check_service_failure(binary)
     check_completion(binary)
     check_role_password(binary)

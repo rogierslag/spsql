@@ -24,6 +24,7 @@ type outputOptions struct {
 	null                          *string
 	customSeparator, noFooter     bool
 	quiet, tuples, unaligned, raw bool
+	noPassword                    bool
 	separator, recordSeparator    string
 	csv                           bool
 	hideLimits, expanded, timing  bool
@@ -33,7 +34,7 @@ func (output *outputOptions) connectionArgs(args []string, actions *[]action, va
 	flags := pflag.NewFlagSet("spsql-go", pflag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	flags.Usage = func() {
-		fmt.Fprintln(os.Stderr, "Usage: spsql-go [-v NAME=VALUE]... [-c SQL | -f FILE]... [-qAt] [--csv] [-F SEP] [-R SEP] [-z0] [-h HOST] [-p PORT] [-U USER] [-d DBNAME] [DBNAME [USER]]")
+		fmt.Fprintln(os.Stderr, "Usage: spsql-go [-v NAME=VALUE]... [-c SQL | -f FILE]... [-wqAt] [--csv] [-F SEP] [-R SEP] [-z0] [-h HOST] [-p PORT] [-U USER] [-d DBNAME] [DBNAME [USER]]")
 	}
 	assignments := flags.StringArrayP("set", "v", nil, "set a user variable")
 	flags.FuncP("command", "c", "execute one SQL statement", func(value string) error {
@@ -48,6 +49,7 @@ func (output *outputOptions) connectionArgs(args []string, actions *[]action, va
 	flags.StringP("port", "p", "", "server port")
 	flags.StringP("username", "U", "", "database user")
 	flags.StringP("dbname", "d", "", "database name or connection string")
+	flags.BoolVarP(&output.noPassword, "no-password", "w", false, "never prompt for a password")
 	flags.BoolVarP(&output.quiet, "quiet", "q", false, "suppress status messages")
 	flags.BoolVarP(&output.tuples, "tuples-only", "t", false, "omit column names")
 	flags.BoolFuncP("no-align", "A", "unaligned output", func(value string) error {
@@ -93,9 +95,6 @@ func (output *outputOptions) connectionArgs(args []string, actions *[]action, va
 		} else {
 			delete(vars, name)
 		}
-	}
-	if os.Getenv("PGHOSTADDR") != "" {
-		return "", errors.New("PGHOSTADDR is unsupported. Specify PGHOST explicitly")
 	}
 	output.customSeparator = flags.Changed("field-separator") || flags.Changed("field-separator-zero")
 	if output.unaligned && !output.customSeparator {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -26,13 +27,13 @@ const passwordSettings = `SELECT current_user, pg_catalog.current_setting('passw
 var passwordRole = regexp.MustCompile(`^([a-zA-Z_][a-zA-Z_0-9$]*|"([^"]|"")+")$`)
 
 // Read directly from the terminal so neither value enters the line editor.
-func readSecret(interrupt chan os.Signal, prompt string) string {
+func readSecret(tty *os.File, interrupt chan os.Signal, prompt string) string {
 	if _, err := fmt.Fprint(os.Stderr, prompt); err != nil {
 		return ""
 	}
 	defer fmt.Fprintln(os.Stderr)
 	var value []byte
-	poll := []unix.PollFd{{Fd: 0, Events: unix.POLLIN}}
+	poll := []unix.PollFd{{Fd: int32(tty.Fd()), Events: unix.POLLIN}}
 	for {
 		select {
 		case <-interrupt:
@@ -47,7 +48,7 @@ func readSecret(interrupt chan os.Signal, prompt string) string {
 			return ""
 		}
 		var b [1]byte
-		if _, err := os.Stdin.Read(b[:]); err != nil {
+		if _, err := tty.Read(b[:]); err != nil {
 			return ""
 		}
 		switch b[0] {
@@ -67,6 +68,54 @@ func readSecret(interrupt chan os.Signal, prompt string) string {
 	}
 }
 
+// Connect2 handles password-file permissions and credential precedence. Retry
+// only an authentication failure, before the caller can send any SQL.
+func connectDatabase(ctx context.Context, dsn string, noPassword bool) (*pgconn.PgConn, error) {
+	db, err := pgconn.Connect2(ctx, dsn, pgconn.ConnectOptions2{})
+	var failure *pgconn.ConnectionError
+	var server *pgconn.PgError
+	if err == nil || noPassword || os.Getenv("PGPASSWORD") != "" ||
+		!errors.As(err, &failure) || !errors.As(failure.Err, &server) || server.Code != "28P01" {
+		return db, err
+	}
+	password, readErr := loginPassword()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if password == "" {
+		return nil, err
+	}
+	return pgconn.Connect2(ctx, dsn, pgconn.ConnectOptions2{
+		PasswordProvider: func(_ context.Context, info pgconn.ConnectionInfo) (string, error) {
+			if info.User != failure.Info.User || info.Database != failure.Info.Database || info.Host != failure.Info.Host || info.Port != failure.Info.Port {
+				return "", errors.New("connection target changed during authentication")
+			}
+			return password, nil
+		},
+	})
+}
+
+func loginPassword() (password string, err error) {
+	tty := os.Stdin
+	if !readline.IsTerminal(int(tty.Fd())) {
+		tty, err = os.Open("/dev/tty")
+		if err != nil {
+			return "", nil
+		}
+		defer tty.Close()
+	}
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt)
+	defer signal.Stop(interrupt)
+	fd := int(tty.Fd())
+	old, err := readline.MakeRaw(fd)
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = readline.Restore(fd, old) }()
+	return readSecret(tty, interrupt, "Password: "), nil
+}
+
 func newPassword() (password string, err error) {
 	interrupt := make(chan os.Signal, 1)
 	signal.Notify(interrupt, os.Interrupt)
@@ -76,8 +125,8 @@ func newPassword() (password string, err error) {
 		return "", err
 	}
 	defer func() { err = readline.Restore(0, old) }()
-	first := readSecret(interrupt, "New password: ")
-	if first == "" || first != readSecret(interrupt, "Repeat password: ") {
+	first := readSecret(os.Stdin, interrupt, "New password: ")
+	if first == "" || first != readSecret(os.Stdin, interrupt, "Repeat password: ") {
 		return "", nil
 	}
 	select {

@@ -53,6 +53,7 @@ fn parse(contents: &str, name: &str) -> Result<Option<Settings>, &'static str> {
             if !matches!(
                 key,
                 "host"
+                    | "hostaddr"
                     | "port"
                     | "user"
                     | "dbname"

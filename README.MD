@@ -4,7 +4,7 @@ Forget to run `BEGIN;` in psql and your next update can be committed immediately
 
 ## Try it
 
-Use a disposable database first. Use `-h` for the host, `-p` for the port, `-U` for the user and `-d` for the database. You can also pass the database and user as positional arguments. Both clients refuse to connect when `PGHOSTADDR` is set.
+Use a disposable database first. Use `-h` for the host, `-p` for the port, `-U` for the user and `-d` for the database. You can also pass the database and user as positional arguments. Both clients default to the operating system account, a database with the same name as the selected user and port 5432.
 
 Keep credentials out of the URI and shell history. Both clients can use your existing [password file](#password-files). For remote connections, configure certificate verification with `PGSSLMODE=verify-full` and the appropriate root certificate.
 
@@ -370,9 +370,15 @@ Both clients resolve each setting separately. The first value in this table wins
 | 3 | Settings from the service selected by `service` or `PGSERVICE` |
 | 4 | Environment variables such as `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE` and `PGSSLMODE` |
 
+Use `PGHOSTADDR` to connect to a specific IP address. If you also set `PGHOST`, use the hostname that matches the TLS certificate and the entry in your password file. Rust accepts a single address. Both clients default to `sslmode=prefer` for TCP.
+
+By default, neither client sets a connection deadline. Set `PGCONNECT_TIMEOUT` or `connect_timeout` in seconds to limit the wait. Positive values below two seconds count as two seconds. Zero and negative values mean no deadline. The transaction limits apply after `BEGIN`.
+
+Without a host or an IP address, both clients look for a Unix socket in the first existing directory among `/var/run/postgresql`, `/private/tmp` and `/tmp`, in that order. On macOS, `/tmp` points to `/private/tmp`. A missing socket ends the connection attempt. The clients default to TCP only if none of these directories exist. Use `-h localhost` to connect over TCP or `-h /tmp` to select a socket directory. If your installation of psql uses a different directory at build time, set `PGHOST` to that directory.
+
 Both clients use `PGSERVICEFILE` when set. Otherwise they look for `~/.pg_service.conf`. If that file is absent and you set `PGSYSCONFDIR`, they look for `pg_service.conf` there. A missing section in the selected file ends the session. Set `PGSERVICEFILE` explicitly if you normally rely on a system installation of libpq.
 
-For a service that works in both clients, use one section per name and one nonempty value per key. Rust accepts `host`, `port`, `user`, `dbname`, `password`, `passfile`, `sslmode`, `sslrootcert`, `sslnegotiation`, `options`, `application_name` and `connect_timeout`. It rejects other keys and duplicate settings. Go uses the pgx service parser, which accepts additional options and takes the last duplicate value.
+For a service that works in both clients, use one section per name and one nonempty value per key. Rust accepts `host`, `hostaddr`, `port`, `user`, `dbname`, `password`, `passfile`, `sslmode`, `sslrootcert`, `sslnegotiation`, `options`, `application_name` and `connect_timeout`. It rejects other keys and duplicate settings. Go uses the pgx service parser, which accepts additional options and takes the last duplicate value.
 
 ## Password files
 
@@ -386,7 +392,11 @@ PGPASSFILE=/private/db/pgpass ./bin/spsql-go -h localhost -U operator -d postgre
 ./bin/spsql-go 'postgresql://operator@localhost/postgres?passfile=/private/db/pgpass'
 ```
 
-An explicit `passfile` takes precedence over a service’s `passfile`, which takes precedence over `PGPASSFILE`. If the selected file is missing or too permissive, neither client tries another file. Within the file, the first entry matching the host, port, database and user wins. Put specific entries before wildcard entries. If PostgreSQL rejects that password, the session ends without running your SQL.
+An explicit `passfile` takes precedence over a service’s `passfile`, which takes precedence over `PGPASSFILE`. If the selected file is missing or too permissive, neither client tries another file. Within the file, the first entry matching the host, port, database and user wins. Put specific entries before wildcard entries. Both clients wait for authentication to succeed before running any SQL.
+
+If the server needs a password and none is available, both clients prompt once on the terminal with echo disabled. They never read a password from piped SQL. Use `-w` or `--no-password` in scripts to disable prompts, including during `\connect`. Without a terminal, authentication fails.
+
+Rust prompts only for a missing password. The Go driver reports the same authentication failure for a missing password and a rejected password. Go can therefore also prompt after PostgreSQL rejects a password from a file, service or connection string. A rejected nonempty `PGPASSWORD` ends the attempt in both clients.
 
 ## What the clients enforce
 

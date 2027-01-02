@@ -492,6 +492,7 @@ dependencies = [
  "fallible-iterator",
  "getopts",
  "libc",
+ "nix",
  "percent-encoding",
  "postgres-client",
  "postgres-protocol",

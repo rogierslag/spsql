@@ -79,6 +79,7 @@ fn main() {
 fn run(status: &mut i32) -> Result<(), Box<dyn std::error::Error>> {
     let Some(options::Invocation {
         mut settings,
+        prompt_password,
         output,
         actions,
         stop_on_error,
@@ -94,7 +95,8 @@ fn run(status: &mut i32) -> Result<(), Box<dyn std::error::Error>> {
     let mut editor = Editor::with_config(config)?;
     let quiet = output.quiet;
     let config = settings.resolve(None)?;
-    let mut db = db::Connection::open(config, output).inspect_err(|_| *status = 2)?;
+    let mut db =
+        db::Connection::open(config, prompt_password, output).inspect_err(|_| *status = 2)?;
     use options::Action;
     let batch = !actions.is_empty();
     let stdin_sql = !batch

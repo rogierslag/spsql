@@ -5,7 +5,8 @@ use crate::wire::{Request, Wire};
 const VERIFY: &str = r#"SELECT 1 FROM pg_catalog.pg_prepared_statements
  WHERE NOT from_sql AND name COLLATE pg_catalog."C" OPERATOR(pg_catalog.=) $1
  AND statement COLLATE pg_catalog."C" OPERATOR(pg_catalog.=) $2"#;
-use postgres_client::{Config, Host, TxStatus};
+use crate::options::Target;
+use postgres_client::{Host, TxStatus};
 
 pub enum PreparedStatus {
     Valid,
@@ -18,37 +19,48 @@ pub struct Connection {
     pub output: crate::options::Output,
     pub failed: bool,
     pub label: String,
+    prompt_password: bool,
     tags: std::collections::VecDeque<String>,
     omitted: usize,
 }
 
 impl Connection {
     pub fn open(
-        cfg: Config,
+        target: Target,
+        prompt_password: bool,
         output: crate::options::Output,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let (client, label) = Self::connect(cfg)?;
+        let (client, label) = Self::connect(target, prompt_password)?;
         Ok(Self {
             client,
             output,
             label,
+            prompt_password,
             failed: false,
             tags: Default::default(),
             omitted: 0,
         })
     }
 
-    pub fn switch(&mut self, cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
-        let (client, label) = Self::connect(cfg)?;
+    pub fn switch(&mut self, target: Target) -> Result<(), Box<dyn std::error::Error>> {
+        let (client, label) = Self::connect(target, self.prompt_password)?;
         self.client = client;
         self.label = label;
         Ok(())
     }
 
-    fn connect(cfg: Config) -> Result<(Wire, String), Box<dyn std::error::Error>> {
+    fn connect(
+        target: Target,
+        prompt_password: bool,
+    ) -> Result<(Wire, String), Box<dyn std::error::Error>> {
+        let Target {
+            config: cfg,
+            address,
+        } = target;
+        let cfg = cfg.application_name("spsql-rust");
         cfg.validate()?;
         let host = match cfg.get_host() {
-            Host::Tcp(h) => h.clone(),
+            Host::Tcp(h) => address.map_or_else(|| h.clone(), |ip| ip.to_string()),
             Host::Unix(path) => path.display().to_string(),
         };
         let label = format!(
@@ -65,7 +77,22 @@ impl Connection {
         )
         .escape_debug()
         .to_string();
-        let client = Wire::open(cfg.application_name("spsql-rust"))?;
+        // Retry only startup, before a session exists or any SQL can run.
+        let client = match Wire::open(cfg.clone(), address) {
+            Err(err)
+                if prompt_password
+                    && cfg.get_password().is_none()
+                    && matches!(err.downcast_ref::<postgres_client::Error>(),
+                        Some(postgres_client::Error::Auth(message))
+                        if message.starts_with("server requested") && message.ends_with("was configured")) =>
+            {
+                let Some(password) = crate::password::login_password()? else {
+                    return Err(err);
+                };
+                Wire::open(cfg.password(password), address)?
+            }
+            result => result?,
+        };
         if !matches!(client.status, TxStatus::Idle) {
             return Err("expected idle connection".into());
         }

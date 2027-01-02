@@ -1,0 +1,16 @@
+ALL \? \a \C \conninfo \copyright \echo \elif \else \encoding \endif \errverbose \f \h \help \i \if \include \include_relative \ir \o \out \p \print \prompt \pset \q \qecho \quit \r \reset \restrict \s \set \t \timing \unrestrict \unset \w \warn \write \x
+LOCKED \c \connect \watch
+READY \activity \locks \progress \transactions \replication \connections \sizes \vacuum
+TX \bind \bind_named \close_prepared \copy \crosstabview \g \gdesc \gset \gx \parse \password
+TX \d \dt \di \dv \dm \ds \dE \dn \du \l \list \df \dx \dp \z \db \dg \drg \drds \ddp \dconfig \dd \sv \sf \dfa \dfn \dfp \dft \dfw \da \dT \dD \do \dC \dc \dO \dL \dP \dPi \dPt \dPn \dX \dy \dRp \dRs \des \det \deu \dew \dF \dFd \dFp \dFt \dA \dAc \dAf \dAo \dAp \dl \lo_list
+BOUND \g \gx \r \reset
+START ALTER ANALYSE ANALYZE CALL CLOSE CLUSTER COMMENT COMMIT CREATE DEALLOCATE DECLARE DELETE DO DROP EXECUTE EXPLAIN FETCH GRANT IMPORT INSERT LISTEN LOCK MERGE MOVE NOTIFY PREPARE REFRESH REINDEX RELEASE RESET REVOKE ROLLBACK SAVEPOINT SECURITY SELECT SET SHOW TABLE TRUNCATE UNLISTEN UPDATE VALUES WITH
+EXPLAIN ANALYZE VERBOSE COSTS SETTINGS GENERIC_PLAN BUFFERS SERIALIZE WAL TIMING SUMMARY MEMORY FORMAT
+PRIVILEGE SELECT INSERT UPDATE DELETE TRUNCATE REFERENCES TRIGGER CREATE CONNECT TEMPORARY EXECUTE USAGE SET ALTER ALL MAINTAIN
+ROLE SUPERUSER NOSUPERUSER CREATEDB NOCREATEDB CREATEROLE NOCREATEROLE INHERIT NOINHERIT LOGIN NOLOGIN REPLICATION NOREPLICATION BYPASSRLS NOBYPASSRLS CONNECTION PASSWORD VALID
+BEGIN_ ISOLATION
+BEGIN_isolation LEVEL
+BEGIN_isolation_level READ REPEATABLE SERIALIZABLE
+BEGIN_isolation_level_read COMMITTED UNCOMMITTED
+BEGIN_isolation_level_repeatable READ
+ROLLBACK TO

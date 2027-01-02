@@ -47,7 +47,7 @@ pub fn command(
     cmd: &str,
     arg: &str,
     interactive: bool,
-    editor: &mut rustyline::DefaultEditor,
+    editor: &mut crate::completion::Editor,
 ) -> Result<(), &'static str> {
     let args = crate::bind::arguments(arg).ok_or(INVALID)?;
     let (name, value) = match (cmd, args.as_slice()) {

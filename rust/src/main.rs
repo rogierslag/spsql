@@ -1,6 +1,7 @@
 mod bind;
 mod catalog;
 mod files;
+mod grammar;
 mod local;
 mod monitor;
 mod options;
@@ -13,9 +14,11 @@ mod variables;
 mod watch;
 mod wire;
 use scan::Scanner;
+mod completion;
 mod crosstab;
 mod db;
-use rustyline::{DefaultEditor, error::ReadlineError};
+use completion::{Editor, SqlPrompt};
+use rustyline::error::ReadlineError;
 use std::{
     fs::File,
     io::BufRead,
@@ -27,9 +30,20 @@ fn connect_command(line: &str) -> Option<&str> {
     matches!(cmd, "\\c" | "\\connect").then(|| line[cmd.len()..].trim())
 }
 
-fn read(editor: &mut DefaultEditor, prompt: &str) -> Result<Option<String>, ReadlineError> {
+fn read(editor: &mut Editor, prompt: &str) -> Result<Option<String>, ReadlineError> {
     if io::stdin().is_terminal() {
-        return match editor.readline(prompt) {
+        let mut result = editor.readline(prompt);
+        while let Some(helper) = editor.helper()
+            && let Some((line, pos)) = helper.resume.take()
+        {
+            let prompt = {
+                let slot = helper.db.borrow();
+                let db = slot.as_ref().unwrap();
+                format!("{} [{}]> ", db.label, db.state())
+            };
+            result = editor.readline_with_initial(&prompt, line.split_at(pos));
+        }
+        return match result {
             Ok(line) => {
                 if prompt.ends_with("> ") && connect_command(&line).is_none() {
                     editor.add_history_entry(line.as_str())?;
@@ -73,7 +87,11 @@ fn run(status: &mut i32) -> Result<(), Box<dyn std::error::Error>> {
     else {
         return Ok(());
     };
-    let mut editor = DefaultEditor::new()?;
+    let config = rustyline::Config::builder()
+        .completion_type(rustyline::CompletionType::List)
+        .completion_show_all_if_ambiguous(true)
+        .build();
+    let mut editor = Editor::with_config(config)?;
     let quiet = output.quiet;
     let config = settings.resolve(None)?;
     let mut db = db::Connection::open(config, output).inspect_err(|_| *status = 2)?;
@@ -160,7 +178,23 @@ fn run(status: &mut i32) -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 "... ".into()
             };
-            match read(&mut editor, &prompt) {
+            let result = if interactive && scripts.active() && scripts.key.is_empty() {
+                editor.set_helper(Some(SqlPrompt {
+                    db: Some(db).into(),
+                    pending,
+                    bound: bindings.pending.is_some(),
+                    resume: None.into(),
+                }));
+                let result = read(&mut editor, &prompt);
+                let helper = editor.helper_mut().unwrap();
+                db = helper.db.take().unwrap();
+                pending = std::mem::take(&mut helper.pending);
+                editor.set_helper(None);
+                result
+            } else {
+                read(&mut editor, &prompt)
+            };
+            match result {
                 Ok(Some(line)) => line,
                 Ok(None) => break,
                 Err(ReadlineError::Interrupted) => {
@@ -172,6 +206,7 @@ fn run(status: &mut i32) -> Result<(), Box<dyn std::error::Error>> {
                 Err(err) => return Err(err.into()),
             }
         };
+        let state = db.state();
         if line.contains('\0') {
             return Err("invalid SQL input".into());
         }

@@ -92,12 +92,19 @@ func run() error {
 	// readline has no iterator. Mirror only entries saved to the editor.
 	const historyLimit = 100
 	var history []string
+	var tabs tabEditor
 	if terminalInput && (interactive || !stdinSQL) {
-		terminal, err := readline.NewEx(&readline.Config{DisableAutoSaveHistory: true, HistoryLimit: historyLimit})
+		tabs.input = readline.NewCancelableStdin(os.Stdin)
+		defer tabs.input.Close()
+		terminal, err := readline.NewEx(&readline.Config{
+			Stdin: tabs.input, Listener: &tabs, AutoComplete: &tabs,
+			DisableAutoSaveHistory: true, HistoryLimit: historyLimit,
+		})
 		if err != nil {
 			return err
 		}
 		defer terminal.Close()
+		tabs.terminal = terminal
 		readValue = func(prompt string) (string, error) {
 			terminal.SetPrompt(prompt)
 			return terminal.Readline()
@@ -303,7 +310,31 @@ func run() error {
 			if pending.Len() != 0 || bound != nil {
 				prompt = "... "
 			}
+			if interactive && scripts.active() && scripts.key == "" {
+				tabs.complete = func(left, right string) (string, []string, error) {
+					c := completionAt(pending.String(), left, right, state, bound != nil)
+					words, err := c.candidates(db)
+					if fatal := handleError(err); fatal != nil {
+						return "", nil, fatal
+					}
+					if db.IsClosed() || state == "TX" && db.TxStatus() != 'T' && (err == nil || db.TxStatus() != 'E') {
+						return "", nil, errors.New("connection unavailable after completion")
+					}
+					if err != nil {
+						if db.TxStatus() == 'E' {
+							state = "FAILED"
+						}
+						tabs.terminal.SetPrompt(fmt.Sprintf("%s [%s]> ", label, state))
+						fmt.Fprintf(tabs.terminal.Stderr(), "Completion failed [%s]\n", state)
+					}
+					return c.prefix, words, nil
+				}
+			}
 			line, e = read(prompt)
+			tabs.complete = nil
+			if tabs.fatal != nil {
+				return tabs.fatal
+			}
 			if errors.Is(e, readline.ErrInterrupt) {
 				bound = nil
 				pending.Reset()

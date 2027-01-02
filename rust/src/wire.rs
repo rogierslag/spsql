@@ -29,6 +29,7 @@ pub enum Request<'a> {
 }
 
 pub enum Capture<'a> {
+    Completion(&'a mut Vec<String>),
     Variables(&'a mut crate::variables::Capture),
     Pivot(&'a mut crate::crosstab::Crosstab),
 }
@@ -411,6 +412,11 @@ impl Wire {
                     }
                 }
                 Message::DataRow(row) => {
+                    if let Some(Capture::Completion(words)) = capture.as_mut() {
+                        let range = row.ranges().next()?.flatten().ok_or("missing completion")?;
+                        words.push(std::str::from_utf8(&row.buffer()[range])?.to_owned());
+                        continue;
+                    }
                     if let Some(Capture::Pivot(pivot)) = capture.as_mut() {
                         // Keep reading through ReadyForQuery even after a local limit.
                         if pivot.problem.is_none() {

@@ -102,12 +102,16 @@ impl Cancel {
 }
 fn connect(cfg: &Config) -> Result<(Box<dyn Socket>, Option<std::net::SocketAddr>)> {
     match cfg.get_host() {
-        Host::Unix(dir) => Ok((
-            Box::new(UnixStream::connect(
-                dir.join(format!(".s.PGSQL.{}", cfg.get_port())),
-            )?),
-            None,
-        )),
+        Host::Unix(dir) => {
+            let path = dir.join(format!(".s.PGSQL.{}", cfg.get_port()));
+            let stream = UnixStream::connect(&path).map_err(|err| {
+                io::Error::new(
+                    err.kind(),
+                    format!("connection to socket {} failed: {err}", path.display()),
+                )
+            })?;
+            Ok((Box::new(stream), None))
+        }
         Host::Tcp(host) => {
             let mut last = io::Error::other("no addresses for host");
             for addr in (host.as_str(), cfg.get_port()).to_socket_addrs()? {

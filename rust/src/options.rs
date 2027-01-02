@@ -169,6 +169,16 @@ pub fn is_dsn(value: &str) -> bool {
     value.contains('=') || value.starts_with("postgresql://") || value.starts_with("postgres://")
 }
 
+// Match pgx's search order. Choose the directory before connecting so a
+// missing socket never redirects a connection to another server.
+fn default_host() -> String {
+    ["/var/run/postgresql", "/private/tmp", "/tmp"]
+        .into_iter()
+        .find(|dir| std::path::Path::new(dir).exists())
+        .unwrap_or("localhost")
+        .into()
+}
+
 impl Settings {
     pub fn from_dsn(dsn: &str) -> Self {
         Self {
@@ -177,7 +187,6 @@ impl Settings {
         }
     }
     pub fn resolve(&self, database: Option<&str>) -> Result<Config, String> {
-        let host = self.host.clone();
         let port = self.port.clone();
         let user = self.user.clone();
         let (dsn, dbname) = match self.db.as_deref() {
@@ -189,7 +198,16 @@ impl Settings {
         let mut setting =
             |key: &str, variable: &str| service.remove(key).or_else(|| env::var(variable).ok());
         let defaults = [
-            ("host", host.or_else(|| setting("host", "PGHOST"))),
+            (
+                "host",
+                Some(
+                    self.host
+                        .clone()
+                        .or_else(|| setting("host", "PGHOST"))
+                        .filter(|h| !h.is_empty())
+                        .unwrap_or_else(default_host),
+                ),
+            ),
             ("port", port.or_else(|| setting("port", "PGPORT"))),
             ("user", user.or_else(|| setting("user", "PGUSER"))),
             ("dbname", dbname.or_else(|| setting("dbname", "PGDATABASE"))),

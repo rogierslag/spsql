@@ -1985,6 +1985,17 @@ def check_password_failure(binary):
         assert query("TABLE checks") == ""
 
 
+def check_default_host(binary):
+    # The test server listens on TCP, but its socket is in a private directory.
+    env = os.environ.copy()
+    del env["PGHOST"]
+    socket = ".s.PGSQL." + env["PGPORT"]
+    for directory in ("/var/run/postgresql", "/private/tmp", "/tmp"):
+        assert not os.path.lexists(Path(directory) / socket)
+    result = sp.run([binary], env=env, input="", text=True, capture_output=True, timeout=8)
+    assert result.returncode != 0 and socket in result.stderr, result
+
+
 def check_service_failure(binary):
     path = Path(os.environ["PGHOST"]) / "invalid-service.conf"
     path.write_text("[other]\ndbname=spsql_test\n[invalid]\nunknown_setting=1\n")
@@ -2009,6 +2020,7 @@ bin_dir = Path(__file__).resolve().parents[1] / "bin"
 clients = [bin_dir / "spsql-go", bin_dir / "spsql-rust"]
 check_script_output(clients)
 for binary in clients:
+    check_default_host(binary)
     check_service_failure(binary)
     check_completion(binary)
     check_role_password(binary)

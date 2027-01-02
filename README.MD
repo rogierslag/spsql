@@ -370,6 +370,8 @@ Both clients resolve each setting separately. The first value in this table wins
 | 3 | Settings from the service selected by `service` or `PGSERVICE` |
 | 4 | Environment variables such as `PGHOST`, `PGPORT`, `PGUSER`, `PGDATABASE` and `PGSSLMODE` |
 
+Without a host, both clients look for a Unix socket in the first existing directory among `/var/run/postgresql`, `/private/tmp` and `/tmp`, in that order. On macOS, `/tmp` points to `/private/tmp`. A missing socket ends the connection attempt. The clients default to TCP only if none of these directories exist. Use `-h localhost` to connect over TCP or `-h /tmp` to select a socket directory.
+
 Both clients use `PGSERVICEFILE` when set. Otherwise they look for `~/.pg_service.conf`. If that file is absent and you set `PGSYSCONFDIR`, they look for `pg_service.conf` there. A missing section in the selected file ends the session. Set `PGSERVICEFILE` explicitly if you normally rely on a system installation of libpq.
 
 For a service that works in both clients, use one section per name and one nonempty value per key. Rust accepts `host`, `port`, `user`, `dbname`, `password`, `passfile`, `sslmode`, `sslrootcert`, `sslnegotiation`, `options`, `application_name` and `connect_timeout`. It rejects other keys and duplicate settings. Go uses the pgx service parser, which accepts additional options and takes the last duplicate value.

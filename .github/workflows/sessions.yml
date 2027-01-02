@@ -30,4 +30,4 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
       - name: Run both clients against a disposable cluster
-        run: make test
+        run: make test-local

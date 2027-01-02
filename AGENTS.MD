@@ -19,4 +19,10 @@ Run the following checks from the repository root.
 make test
 ```
 
+### PostgreSQL versions
+
+- Run `make test` for both clients on the latest patch releases of the oldest and newest supported PostgreSQL majors. It uses `tests/supported.sh`, the same release list CI uses to test every supported major.
+- Check the `Testing PostgreSQL` lines in the output and report the exact versions tested. If either version is missing or fails, report which one and why.
+- Use `make test-local` for additional checks with the PostgreSQL tools on `PATH`. A single local run does not cover both required versions.
+
 Add shared regression cases to tests/check.py when behavior changes. Use the temporary cluster created by tests/test.sh. Never point tests at a shared database. Keep both dependency lock files current. Keep the Rust client free of libpq and libedit, and verify Linux artifacts remain static.

@@ -477,7 +477,11 @@ Push a tag in the form `vMAJOR.MINOR.PATCH`, for example `v0.1.0`. The tag sets 
 
 Run `make go` with Go 1.27.5 or newer, or `make rust` with stable Rust 1.98 or newer, Cargo and a C compiler for ring. Run `make` to build both in bin/.
 
-Run `make test` as a regular user with Python 3, `openssl`, `initdb`, `pg_ctl`, `createdb` and `psql` on `PATH`. The suite creates a temporary cluster with a private Unix socket. It also opens a random port on IPv4 loopback for TLS and SCRAM tests using a temporary certificate and password. It shuts down the cluster and removes its files on exit.
+Run `make test` as a regular user with Python 3, `openssl`, `curl` and `jq`. It looks up the oldest and newest supported PostgreSQL majors and runs both clients against the latest patch of each. Install both versions using Homebrew on macOS or the versioned PostgreSQL packages on Debian or Ubuntu.
+
+To test a single installation, run `make test-local` with its `initdb`, `pg_ctl`, `createdb` and `psql` on `PATH`.
+
+Each run creates a temporary cluster with a private Unix socket. It also opens a random port on IPv4 loopback for TLS and SCRAM tests using a temporary certificate and password. It shuts down the cluster and removes its files on exit.
 
 The same suite runs against both clients. It checks which rows survive a lost connection, including when PostgreSQL commits but the reply never reaches the client. It exercises `Ctrl+C` in a pseudo-terminal and checks that each client streams two million rows with peak resident memory below 128 MiB.
 
@@ -491,7 +495,7 @@ The SQL comparison with `psql` adds 128 generated cases per run. CI uses the Git
 
 | When | What runs |
 | --- | --- |
-| `make test` | Both clients on the local PostgreSQL version, including 32 generated sessions per client. |
+| `make test` | Both clients on the oldest and newest supported PostgreSQL majors, including 32 generated sessions per client per version. |
 | Pull request, push to main or release tag | Formatting, linting, unit tests, runtime dependency checks and the full integration suite on each supported PostgreSQL major for Linux amd64, Linux arm64 and macOS arm64. Each combination replays the same 32 sessions per client. |
 | Release tag or manual dispatch of Extended transaction tests | Full integration suite on Linux amd64 using Ubuntu's PostgreSQL package, with 2,048 sessions per client. |
 
